@@ -354,6 +354,13 @@ function digitalOceanTargetFormat(alias: string, bareModelId: string): string | 
   return DIGITALOCEAN_RESPONSES_MODELS.has(bareModelId) ? "openai-responses" : "openai";
 }
 
+const OPENAI_RESPONSES_FAMILY = /^gpt-(?:[6-9]|5\.[6-9])(?:[.-]|$)/i;
+const OPENAI_NON_CHAT_MODEL = /(?:audio|realtime|transcribe|tts|image|search)/i;
+
+function isOpenAIResponsesFamilyChatModel(modelId: string): boolean {
+  return OPENAI_RESPONSES_FAMILY.test(modelId) && !OPENAI_NON_CHAT_MODEL.test(modelId);
+}
+
 export function getModelTargetFormat(aliasOrId: string, modelId: string): string | null {
   // Accept either the public alias ("cmd") or the raw provider id ("command-code"),
   // mirroring getProviderModels (same pattern as #2798/#3870).
@@ -378,6 +385,15 @@ export function getModelTargetFormat(aliasOrId: string, modelId: string): string
   // executor's /codex/i routing, 9router#102). Scoped to the openai alias so other
   // providers shipping *-pro ids keep their own endpoint semantics.
   if (alias === "openai" && /-pro$/i.test(bareModelId)) return "openai-responses";
+  // #22705: api.openai.com rejects function tools with reasoning_effort on
+  // /v1/chat/completions for the GPT-6 and GPT-5.6+ families. Every catalogued member is
+  // tagged for Responses, but each launch is synced before its catalog row lands
+  // (gpt-5.6 #9545, gpt-6-astra #14651, gpt-6.2-sol #20810, gpt-6.3-astra #22705), so
+  // route the family by name. Same gate as GheCopilotExecutor (#15499). Audio, realtime,
+  // speech and image ids keep their own endpoints.
+  if (alias === "openai" && isOpenAIResponsesFamilyChatModel(bareModelId)) {
+    return "openai-responses";
+  }
   // Responses-only providers (see RESPONSES_ONLY_PROVIDER_ALIASES): a passthrough id that
   // post-dates the seed would otherwise fall back to the provider's chat format and 400.
   if (RESPONSES_ONLY_PROVIDER_ALIASES.has(alias)) return "openai-responses";

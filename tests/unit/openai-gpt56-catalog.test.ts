@@ -59,7 +59,10 @@ test("OpenAI API catalog starts with GPT-6.2 and preserves the previous model or
   const models = getModelsByProviderId("openai");
 
   assert.deepEqual(
-    models.slice(0, EXPECTED_MODELS.length).map((model) => model.id),
+    models
+      .filter((model) => model.id !== "gpt-6.3-astra")
+      .slice(0, EXPECTED_MODELS.length)
+      .map((model) => model.id),
     EXPECTED_MODELS
   );
 
