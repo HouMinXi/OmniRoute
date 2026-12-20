@@ -454,6 +454,8 @@ type SanitizeDeps = {
     location: EnvelopeLocation
   ) => void;
   hasMetadataWindow: boolean;
+  /** Record that this frame carries answer text (releases unrelated held metadata tails). */
+  markAnswerText: (value: string) => void;
 };
 
 type SanitizeDescend = (
@@ -533,6 +535,7 @@ function sanitizeAnswerString(
     return false;
   }
   const fieldName = answerFieldAlias(deps.root, key);
+  if (field === "content" || field === "reasoning") deps.markAnswerText(value);
   if (field === "toolArgs" || field === "partialJson") {
     obj[key] = deps.processToolArgs
       ? deps.processor(value, field, deps.isStopSignal, compositeKey, deps.isSnapshot, fieldName)
@@ -632,6 +635,11 @@ export function createSseTextTransform(
     snapshot: false,
     responsesUsageSnapshot: false,
   };
+  // Paths whose metadata window this frame touched, and whether it carries answer text.
+  // Answer text releases tails on paths the frame did not touch (empty/metadata-only frames
+  // keep them, so a credential split across two metadata frames still redacts).
+  let touchedMetadataPaths = new Set<string>();
+  let answerText = false;
   const responses = createResponsesSseText(processor, {
     processToolArgs: opts?.processToolArgs,
     release: opts?.releaseResponsesLane,
@@ -642,6 +650,7 @@ export function createSseTextTransform(
       ? (holder, key, path) => {
           // Usage on a Responses lifecycle snapshot is a full value, not a delta.
           // Leave every other metadata path eligible for same-path continuation.
+          touchedMetadataPaths.add(path);
           const snapshotUsage = frame.responsesUsageSnapshot && path.startsWith("response/usage/");
           hold.redact(holder, key, path, frame.json!, {
             ...frame,
@@ -663,6 +672,12 @@ export function createSseTextTransform(
   // Before a terminal event goes out, every held tail returns to its own frame.
   const releaseHeld = (controller: TransformStreamDefaultController) => {
     hold?.releaseAll((out) => controller.enqueue(encoder.encode(out)));
+  };
+  const releaseUntouchedHeld = (controller: TransformStreamDefaultController) => {
+    if (!hold || !answerText) return;
+    hold.releaseUntouched(Array.from(touchedMetadataPaths), (out) =>
+      controller.enqueue(encoder.encode(out))
+    );
   };
   let responsesStream = false;
   const emitResponses = (
@@ -698,6 +713,8 @@ export function createSseTextTransform(
   };
 
   const handleLine = (line: string, controller: TransformStreamDefaultController) => {
+    touchedMetadataPaths = new Set<string>();
+    answerText = false;
     const trimmed = line.trim();
     if (trimmed === "" || line.startsWith(":")) {
       // Pass comments and empty lines through unchanged
@@ -777,6 +794,7 @@ export function createSseTextTransform(
             location: EnvelopeLocation
           ): void => {
             metadataTouched = true;
+            touchedMetadataPaths.add(childPath);
             if (hold) {
               // Claude owns message.usage on message_start. Its later metering updates
               // use the top-level usage path, so nothing can continue these values.
@@ -822,6 +840,9 @@ export function createSseTextTransform(
               processToolArgs: opts?.processToolArgs === true,
               redact: redactMetadataString,
               hasMetadataWindow: Boolean(hold),
+              markAnswerText: (value) => {
+                if (value.length > 0) answerText = true;
+              },
             };
 
             for (const key of Object.keys(obj)) {
@@ -879,6 +900,11 @@ export function createSseTextTransform(
             for (const { holder, field, category } of streamed) {
               if (!holder || typeof holder[field] !== "string") continue;
               touched = true;
+              if (
+                (category === "content" || category === "reasoning") &&
+                holder[field].length > 0
+              )
+                answerText = true;
               if (category === "partialJson" && opts?.processToolArgs !== true) continue;
               holder[field] = processor(
                 holder[field],
@@ -907,13 +933,26 @@ export function createSseTextTransform(
           const isResponses = typeof json.type === "string" && json.type.startsWith("response.");
           if (isResponses) {
             responsesStream = true;
-            emitResponses(responses.transform(json), controller);
+            const flushedEvents = responses.transform(json);
+            const deltaText = typeof json.delta === "string" ? json.delta : "";
+            if (deltaText.length > 0 && !isResponsesToolArgsDelta(json)) answerText = true;
+            if (
+              flushedEvents.some(
+                (event) =>
+                  typeof event.delta === "string" &&
+                  event.delta.length > 0 &&
+                  !isResponsesToolArgsDelta(event)
+              )
+            )
+              answerText = true;
+            emitResponses(flushedEvents, controller);
             matched = true;
           } else if (claudeEvent) {
             matched = sanitizeClaudeEvent();
           } else {
             sanitizeObject(json, 0, 0);
           }
+          releaseUntouchedHeld(controller);
 
           if (!matched) {
             // Normal state for control-only chunks (closing frame, usage-only frame): not a
@@ -980,6 +1019,8 @@ export function createSseTextTransform(
               }
               // Treat segment as raw text delta (fail-open)
               const processed = processor(segment, "content");
+              answerText = segment.length > 0;
+              releaseUntouchedHeld(controller);
               write(controller, prefix + processed + "\n");
             }
           } else {
@@ -990,6 +1031,8 @@ export function createSseTextTransform(
         // Starts with data: but not JSON, process as raw text
         lastEventLine = currentEventLine;
         const processed = processor(segment, "content");
+        answerText = segment.length > 0;
+        releaseUntouchedHeld(controller);
         if (pendingEventLine) {
           write(controller, pendingEventLine + "\n");
           pendingEventLine = "";

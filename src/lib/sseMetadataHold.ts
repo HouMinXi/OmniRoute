@@ -51,6 +51,13 @@ export interface MetadataHold {
   write: (text: string, sink: Sink) => void;
   /** Write a frame; it waits while it owns a held tail or an earlier frame still waits. */
   writeFrame: (frame: Frame, render: () => string, sink: Sink) => void;
+  /**
+   * Release every tail held on a path this frame did not touch. Called when the frame carries
+   * answer text: the reply must not wait for an unrelated one-off metadata value. Paths the
+   * frame does touch keep their tail, so a credential split across two adjacent frames of one
+   * field still redacts.
+   */
+  releaseUntouched: (paths: readonly string[], sink: Sink) => void;
   /** Fold every held tail into its own field, masked, and write out every waiting frame. */
   releaseAll: (sink: Sink) => void;
   /** Drop waiting output after the stream errored or was cancelled. */
@@ -216,6 +223,13 @@ export function createMetadataHold(window: MetadataWindow, maxDeferredBytes: num
     },
     write: (text, sink) => frames.write(text, sink),
     writeFrame: (frame, render, sink) => frames.writeFrame(frame, render, sink),
+    releaseUntouched(paths, sink) {
+      const touched = new Set(paths);
+      for (const path of Array.from(owners.keys())) {
+        if (!touched.has(path)) releasePath(path);
+      }
+      frames.drain(sink);
+    },
     releaseAll(sink) {
       for (const path of Array.from(owners.keys())) releasePath(path);
       frames.drain(sink);

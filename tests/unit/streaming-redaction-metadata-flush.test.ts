@@ -853,6 +853,154 @@ test("a short value ending in 'sk-an' is not emitted before its continuation is 
   assert.equal(contentOf(out), "SMOKE");
 });
 
+test("a content delta releases a metadata tail held on another path before [DONE]", async () => {
+  const { createCredentialSseTransform } =
+    await import("../../src/lib/streamingCredentialTransform.ts");
+  const transform = createCredentialSseTransform() as TransformStream<Uint8Array, Uint8Array>;
+  const reader = transform.readable.getReader();
+  const writer = transform.writable.getWriter();
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  let output = "";
+  const pending = (async () => {
+    await writer.write(
+      encoder.encode(frame({ choices: [{ index: 0, delta: {} }], usage_evidence: "note s" }))
+    );
+    await writer.write(
+      encoder.encode(
+        frame({
+          choices: [{ index: 0, delta: { content: "an early answer ".repeat(80) } }],
+        })
+      )
+    );
+  })();
+  void pending.catch(() => {});
+  const deadline = AbortSignal.timeout(1500);
+  const read = async () => {
+    const item = await Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        const fail = () => reject(new Error("the content delta was held until [DONE]"));
+        if (deadline.aborted) fail();
+        else deadline.addEventListener("abort", fail, { once: true });
+      }),
+    ]);
+    assert.equal(item.done, false);
+    output += decoder.decode(item.value, { stream: true });
+  };
+  try {
+    while (
+      !sseEvents(output).some((event) =>
+        String(at(event.json, "choices.0.delta.content")).includes("an early answer")
+      )
+    )
+      await read();
+    const events = sseEvents(output);
+    assert.equal(
+      at(events[0]?.json, "usage_evidence"),
+      "note s",
+      "the held metadata tail did not leave its own frame"
+    );
+    assert.ok(
+      String(at(events[1]?.json, "choices.0.delta.content")).includes("an early answer"),
+      "the content delta did not follow the released metadata frame"
+    );
+    await pending;
+    const finish = (async () => {
+      await writer.write(encoder.encode("data: [DONE]\n\n"));
+      await writer.close();
+    })();
+    void finish.catch(() => {});
+    while (!sseEvents(output).some((event) => event.data === "[DONE]")) await read();
+    await finish;
+    assert.equal(sseEvents(output).at(-1)?.data, "[DONE]");
+  } finally {
+    await Promise.allSettled([reader.cancel(), pending, writer.closed]);
+  }
+});
+
+test(
+  "Responses: a created metadata tail is released by the first text delta before completion",
+  { timeout: 3000 },
+  async () => {
+    const { createCredentialSseTransform } =
+      await import("../../src/lib/streamingCredentialTransform.ts");
+    const transform = createCredentialSseTransform({
+      maxDeferredBytes: 512,
+    }) as TransformStream<Uint8Array, Uint8Array>;
+    const reader = transform.readable.getReader();
+    const writer = transform.writable.getWriter();
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const send = (event: Typed) =>
+      writer.write(encoder.encode(`event: ${event.type}\n` + frame(event)));
+    let output = "";
+    const pending = (async () => {
+      await send({ type: "response.created", response: { usage_evidence: "note s" } });
+      await send({
+        type: "response.output_text.delta",
+        item_id: "msg_1",
+        output_index: 0,
+        content_index: 0,
+        delta: "an early answer ".repeat(80),
+      });
+    })();
+    void pending.catch(() => {});
+    const deadline = AbortSignal.timeout(1500);
+    const read = async () => {
+      const item = await Promise.race([
+        reader.read(),
+        new Promise<never>((_, reject) => {
+          const fail = () => reject(new Error("Responses text did not arrive before completion"));
+          if (deadline.aborted) fail();
+          else deadline.addEventListener("abort", fail, { once: true });
+        }),
+      ]);
+      assert.equal(item.done, false);
+      output += decoder.decode(item.value, { stream: true });
+    };
+    try {
+      while (!sseEvents(output).some((event) => event.event === "response.output_text.delta"))
+        await read();
+      const events = sseEvents(output);
+      assert.equal(events[0]?.event, "response.created");
+      assert.equal(at(events[0]?.json, "response.usage_evidence"), "note s");
+      assert.match(textAt(events[1]?.json, "delta"), /an early answer/);
+      await pending;
+      const finish = (async () => {
+        await send({ type: "response.completed", response: { output: [] } });
+        await writer.close();
+      })();
+      void finish.catch(() => {});
+      while (!sseEvents(output).some((event) => event.event === "response.completed"))
+        await read();
+      await finish;
+      assert.equal(sseEvents(output).at(-1)?.event, "response.completed");
+    } finally {
+      await Promise.allSettled([reader.cancel(), pending, writer.closed]);
+    }
+  }
+);
+
+test("a long reply after a held metadata tail streams without hitting the deferral limit", async () => {
+  const { createCredentialSseTransform } =
+    await import("../../src/lib/streamingCredentialTransform.ts");
+  const transform = createCredentialSseTransform({
+    maxDeferredBytes: 1024,
+  }) as TransformStream<Uint8Array, Uint8Array>;
+  const chunks = [
+    frame({ choices: [{ index: 0, delta: {} }], usage_evidence: "note s" }),
+  ];
+  for (let i = 0; i < 40; i++) {
+    chunks.push(frame({ choices: [{ index: 0, delta: { content: "b".repeat(64) } }] }));
+  }
+  chunks.push("data: [DONE]\n\n");
+  const out = await runTransform(transform, chunks);
+  assert.ok(!out.includes("[PII]"), "the long reply hit the deferral limit");
+  assert.equal(contentOf(out), "b".repeat(64 * 40));
+  assert.equal(sseEvents(out).at(-1)?.data, "[DONE]");
+});
+
 test("a one-letter prefix fragment ('s') is held until the next frame resolves it", async () => {
   const body = "B".repeat(30);
   const out = await splitEvidence("note s", `k-ant-api03-${body}`);
@@ -962,11 +1110,18 @@ test("frames held behind unresolved metadata are bounded by the deferral limit",
   const { createCredentialSseTransform } =
     await import("../../src/lib/streamingCredentialTransform.ts");
   const transform = createCredentialSseTransform({ maxDeferredBytes: 1024 }) as TransformStream;
+  // Answer-text frames release tails held on paths they do not touch, so the ceiling is
+  // exercised with metadata-only frames, each holding its own tail on a distinct path.
   const chunks = [
-    frame({ choices: [{ index: 0, delta: { content: "a" } }], usage_evidence: "sk-proj-" }),
+    frame({ choices: [{ index: 0, delta: {} }], usage_evidence: "sk-proj-" }),
   ];
   for (let i = 0; i < 40; i++) {
-    chunks.push(frame({ choices: [{ index: 0, delta: { content: "b".repeat(64) } }] }));
+    chunks.push(
+      frame({
+        choices: [{ index: 0, delta: {} }],
+        usage_evidence: { [`note${i}`]: "sk-proj-" + "a".repeat(64) },
+      })
+    );
   }
   const writer = transform.writable.getWriter();
   const reader = transform.readable.getReader();
