@@ -829,3 +829,22 @@ test("a numeric program name is not a wrapper operand", async () => {
   );
   assert.ok(!rules.includes("SHELL_PERSISTENCE_TAMPER"), JSON.stringify(rules));
 });
+
+test("a here-string operand that names a path is refused, a plain value is not", async () => {
+  // The operand is fed to the command's stdin: `sh <<< $'cat ~/.ssh/id_rsa'` runs the line, and
+  // nothing in this module parses it, so it is unanalysable rather than argv-only.
+  const command = await analyzeShellCommand("sh <<< $'cat ~/.ssh/id_rsa'");
+  assert.equal(command.kind, "unanalysable");
+  assert.ok(
+    (await structureRulesOf("sh <<< $'cat ~/.ssh/id_rsa'")).includes("UNANALYSABLE_COMMAND")
+  );
+
+  // A here-string carrying words is a value, and refusing it would refuse ordinary shell. The
+  // operand lands in the redirect list, not in argv.
+  const plain = await analyzeShellCommand("grep foo <<< 'plain words here'");
+  assert.equal(plain.kind, "argv");
+  assert.deepEqual(
+    plain.kind === "argv" ? plain.commands.map((c) => [...c.argv, ...c.redirections]) : [],
+    [["grep", "foo", "plain words here"]]
+  );
+});

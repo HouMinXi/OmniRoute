@@ -346,6 +346,23 @@ function redirectDestinations(node: Node, state: WalkState): string[] {
     state.reason = "ambiguous redirect destination";
     return [];
   }
+  if (destinations.length === 0 && node.type === "herestring_redirect") {
+    // A here-string carries its operand as a plain child, not in the destination field, and that
+    // operand is fed to the command's standard input: `sh <<< $'cat ~/.ssh/id_rsa'` runs the line.
+    const operand = node.namedChildren.map((child) => argumentText(child, state.source));
+    // A literal operand holding a phrase is a command line being fed to the command's stdin, and
+    // nothing here parses it. A substitution operand is already walked as a command of its own.
+    // Only a phrase that also names a path is treated as an unparsed command: `grep foo <<< 'plain
+    // words here'` is a value, not a line to run.
+    const literal = node.namedChildren.some(
+      (child) =>
+        ["string", "raw_string", "ansi_c_string"].includes(child.type) &&
+        /\s/.test(child.text) &&
+        /[\/~]/.test(child.text)
+    );
+    if (literal) state.reason = "here-string carries a command";
+    return operand;
+  }
   return destinations.map((destination) => argumentText(destination, state.source));
 }
 
