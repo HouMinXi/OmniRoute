@@ -12,121 +12,138 @@ function parseArguments(raw: unknown): { input: unknown; encoding: GuardrailTool
   }
 }
 
+type Positioned = { call: GuardrailToolCall; position: number };
+type Answer = { id: string; position: number };
+
 /**
- * The tool calls a request carries, in every shape a client sends them: OpenAI `tool_calls`, Anthropic
- * `tool_use` content blocks, and the Responses `function_call` items. A client echoes its own turn
- * back, so judging these on the way in covers what a provider returned without parsing the stream.
+ * The tool calls a request carries, in every shape a client sends them, together with the position
+ * that answers them. A call is answered only by a result that comes *after* it: the same id used
+ * twice, an id echoed on a user message, or a result placed above its call do not mean the call ran.
  */
 export function collectToolCalls(body: unknown): GuardrailToolCall[] {
-  const calls: GuardrailToolCall[] = [];
   const protocol = detectProtocol(body);
-  const messages = (body as { messages?: unknown })?.messages;
-  // A call that already has its result has run. Judging it would refuse a turn over something that
-  // happened before this request, and every later turn of the same session would be refused with it.
-  const answered = answeredCallIds(messages);
-  for (const message of Array.isArray(messages) ? messages : []) {
-    collectMessageCalls(message, protocol, calls);
-  }
-  const answeredItems = answeredItemIds((body as { input?: unknown })?.input);
-  collectItemCalls((body as { input?: unknown })?.input, protocol, calls);
-  return calls.filter((call) => {
+  const messages = toArray((body as { messages?: unknown })?.messages);
+  const items = toArray((body as { input?: unknown })?.input);
+  const calls = [
+    ...messages.flatMap((message, position) => callsInMessage(message, protocol, position)),
+    ...items.flatMap((item, position) => callsInItem(item, protocol, position)),
+  ];
+  const answers = [
+    ...messages.flatMap((message, position) => answersInMessage(message, position)),
+    ...items.flatMap((item, position) => answersInItem(item, position)),
+  ];
+  // One result answers one call: with the same id used twice, only the first is covered, and only by
+  // a result that comes after it.
+  const firstForId = new Map<string, number>();
+  calls.forEach(({ call }, index) => {
     const id = (call as { callId?: string }).callId;
-    return id === undefined || (!answered.has(id) && !answeredItems.has(id));
+    if (id !== undefined && !firstForId.has(id)) firstForId.set(id, index);
   });
+  return calls
+    .filter(({ call, position }, index) => {
+      const id = (call as { callId?: string }).callId;
+      if (id === undefined) return true;
+      if (firstForId.get(id) !== index) return true;
+      return !answers.some((answer) => answer.id === id && answer.position > position);
+    })
+    .map(({ call }) => call);
 }
 
-function answeredCallIds(messages: unknown): Set<string> {
-  const ids = new Set<string>();
-  for (const message of Array.isArray(messages) ? messages : []) {
-    const record = message as { role?: unknown; tool_call_id?: unknown; content?: unknown };
-    if (record?.tool_call_id !== undefined) ids.add(String(record.tool_call_id));
-    if (!Array.isArray(record?.content)) continue;
-    for (const block of record.content) {
-      const item = block as { type?: unknown; tool_use_id?: unknown };
-      if (item?.type === "tool_result" && item.tool_use_id !== undefined) {
-        ids.add(String(item.tool_use_id));
-      }
-    }
-  }
-  return ids;
+function toArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
 }
 
-function answeredItemIds(items: unknown): Set<string> {
-  const ids = new Set<string>();
-  for (const item of Array.isArray(items) ? items : []) {
-    const entry = item as { type?: unknown; call_id?: unknown };
-    if (entry?.type === "function_call_output" && entry.call_id !== undefined) {
-      ids.add(String(entry.call_id));
-    }
-  }
-  return ids;
-}
-
-/** One message's calls: the OpenAI field, and the Anthropic content block that carries the same. */
-function collectMessageCalls(
+function callsInMessage(
   message: unknown,
   protocol: GuardrailToolCall["protocol"],
-  into: GuardrailToolCall[]
-): void {
-  if (!message || typeof message !== "object") return;
+  position: number
+): Positioned[] {
+  if (!message || typeof message !== "object") return [];
   const record = message as { tool_calls?: unknown; content?: unknown };
-  for (const call of Array.isArray(record.tool_calls) ? record.tool_calls : []) {
+  const out: Positioned[] = [];
+  for (const call of toArray(record.tool_calls)) {
     const fn = (call as { function?: { name?: unknown; arguments?: unknown } })?.function;
     if (typeof fn?.name !== "string" || fn.name.length === 0) continue;
     const { input, encoding } = parseArguments(fn.arguments);
-    const callId = (call as { id?: unknown })?.id;
-    into.push({
-      protocol,
-      name: fn.name,
-      callId: callId === undefined ? undefined : String(callId),
-      encoding,
-      input,
+    out.push({
+      call: shaped(protocol, fn.name, (call as { id?: unknown })?.id, encoding, input),
+      position,
     });
   }
-  collectContentCalls(record.content, protocol, into);
-}
-
-/** Responses carries the call as a top-level item and replays it in `input`. */
-function collectItemCalls(
-  items: unknown,
-  protocol: GuardrailToolCall["protocol"],
-  into: GuardrailToolCall[]
-): void {
-  if (!Array.isArray(items)) return;
-  for (const item of items) {
-    const entry = item as { type?: unknown; name?: unknown; arguments?: unknown };
-    if (entry?.type !== "function_call" || typeof entry.name !== "string") continue;
-    const { input, encoding } = parseArguments(entry.arguments);
-    const callId = (item as { call_id?: unknown })?.call_id;
-    into.push({
-      protocol,
-      name: entry.name,
-      callId: callId === undefined ? undefined : String(callId),
-      encoding,
-      input,
-    });
-  }
-}
-
-/** Anthropic puts the call in the content array of an assistant turn. */
-function collectContentCalls(
-  content: unknown,
-  protocol: GuardrailToolCall["protocol"],
-  into: GuardrailToolCall[]
-): void {
-  if (!Array.isArray(content)) return;
-  for (const block of content) {
-    const item = block as { type?: unknown; name?: unknown; input?: unknown };
+  for (const block of toArray(record.content)) {
+    const item = block as { type?: unknown; name?: unknown; input?: unknown; id?: unknown };
     if (item?.type !== "tool_use" || typeof item.name !== "string") continue;
-    const callId = (block as { id?: unknown })?.id;
-    into.push({
-      protocol,
-      name: item.name,
-      callId: callId === undefined ? undefined : String(callId),
-      encoding: "json",
-      input: item.input,
-    });
+    out.push({ call: shaped(protocol, item.name, item.id, "json", item.input), position });
   }
+  return out;
+}
+
+function callsInItem(
+  item: unknown,
+  protocol: GuardrailToolCall["protocol"],
+  position: number
+): Positioned[] {
+  const entry = item as {
+    type?: unknown;
+    name?: unknown;
+    arguments?: unknown;
+    input?: unknown;
+    call_id?: unknown;
+    id?: unknown;
+  };
+  if (typeof entry?.name !== "string" || entry.name.length === 0) return [];
+  if (entry.type === "function_call") {
+    const { input, encoding } = parseArguments(entry.arguments);
+    return [
+      { call: shaped(protocol, entry.name, entry.call_id ?? entry.id, encoding, input), position },
+    ];
+  }
+  // A custom tool carries a free-form string, not JSON; it is still a call that will run.
+  if (entry.type === "custom_tool_call") {
+    return [
+      {
+        call: shaped(protocol, entry.name, entry.call_id ?? entry.id, "text", entry.input),
+        position,
+      },
+    ];
+  }
+  return [];
+}
+
+function answersInMessage(message: unknown, position: number): Answer[] {
+  if (!message || typeof message !== "object") return [];
+  const record = message as { role?: unknown; tool_call_id?: unknown; content?: unknown };
+  const out: Answer[] = [];
+  if (record.tool_call_id !== undefined) out.push({ id: String(record.tool_call_id), position });
+  for (const block of toArray(record.content)) {
+    const item = block as { type?: unknown; tool_use_id?: unknown };
+    if (item?.type === "tool_result" && item.tool_use_id !== undefined) {
+      out.push({ id: String(item.tool_use_id), position });
+    }
+  }
+  return out;
+}
+
+function answersInItem(item: unknown, position: number): Answer[] {
+  const entry = item as { type?: unknown; call_id?: unknown };
+  if (entry?.type !== "function_call_output" || entry.call_id === undefined) return [];
+  return [{ id: String(entry.call_id), position }];
+}
+
+function shaped(
+  protocol: GuardrailToolCall["protocol"],
+  name: string,
+  callId: unknown,
+  encoding: GuardrailToolCall["encoding"],
+  input: unknown
+): GuardrailToolCall {
+  return {
+    protocol,
+    name,
+    callId: callId === undefined ? undefined : String(callId),
+    encoding,
+    input,
+  };
 }
 
 /** Which protocol the body is written in, so a guard can judge a call the way that client sends it. */

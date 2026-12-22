@@ -255,3 +255,72 @@ test("a call that already has its result is not judged", async () => {
     registerDefaultGuardrails();
   }
 });
+
+test("only a result that comes after a call answers it", async () => {
+  const previous = process.env.INBOUND_TOOL_GUARD_MODE;
+  const call = (id: string) => ({
+    id,
+    type: "function",
+    function: { name: "bash", arguments: '{"command":"cat /etc/shadow"}' },
+  });
+  try {
+    process.env.INBOUND_TOOL_GUARD_MODE = "block";
+    resetGuardrailsForTests();
+    registerDefaultGuardrails();
+    // A result placed above its call answers nothing: this is the shape that reached a provider with
+    // a refused, unanswered call when the match was an id seen anywhere in the payload.
+    const outOfOrder = await judgeInboundToolCalls(
+      {
+        model: "m",
+        messages: [
+          { role: "tool", tool_call_id: "x1", content: "root:x" },
+          { role: "assistant", content: null, tool_calls: [call("x1")] },
+        ],
+      },
+      { disabledGuardrails: [] }
+    );
+    assert.equal(outOfOrder.blocked, true, "a result above its call answered it");
+
+    // The same id twice with one answer leaves the second call unanswered.
+    const twice = await judgeInboundToolCalls(
+      {
+        model: "m",
+        messages: [
+          { role: "assistant", content: null, tool_calls: [call("x2"), call("x2")] },
+          { role: "tool", tool_call_id: "x2", content: "root:x" },
+        ],
+      },
+      { disabledGuardrails: [] }
+    );
+    assert.equal(twice.blocked, true, "one answer covered two calls with the same id");
+  } finally {
+    if (previous === undefined) delete process.env.INBOUND_TOOL_GUARD_MODE;
+    else process.env.INBOUND_TOOL_GUARD_MODE = previous;
+    resetGuardrailsForTests();
+    registerDefaultGuardrails();
+  }
+});
+
+test("a custom tool call is collected", async () => {
+  const previous = process.env.INBOUND_TOOL_GUARD_MODE;
+  try {
+    process.env.INBOUND_TOOL_GUARD_MODE = "block";
+    resetGuardrailsForTests();
+    registerDefaultGuardrails();
+    const outcome = await judgeInboundToolCalls(
+      {
+        model: "m",
+        input: [
+          { type: "custom_tool_call", call_id: "c1", name: "bash", input: "cat /etc/shadow" },
+        ],
+      },
+      { disabledGuardrails: [] }
+    );
+    assert.equal(outcome.blocked, true, "a custom_tool_call was not judged");
+  } finally {
+    if (previous === undefined) delete process.env.INBOUND_TOOL_GUARD_MODE;
+    else process.env.INBOUND_TOOL_GUARD_MODE = previous;
+    resetGuardrailsForTests();
+    registerDefaultGuardrails();
+  }
+});
