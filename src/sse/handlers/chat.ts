@@ -163,6 +163,7 @@ import {
 import { guardrailRegistry, resolveDisabledGuardrails } from "@/lib/guardrails";
 import { sealInboundScope, withInboundGuardScope } from "@/lib/guardrails/inboundToolGuard/mode";
 import { resolveWorkspaceHint } from "@/lib/guardrails/inboundToolGuard/workspace";
+import { judgeInboundToolCalls } from "@/lib/guardrails/inboundToolGuard/toolStage";
 import { getActiveRequestTokenVault } from "@/lib/pii/tokenVault";
 import { runWithRequestTokenVault } from "@/lib/pii/requestTokenVaultScope";
 import {
@@ -1082,6 +1083,44 @@ async function handleAdmittedChat(
       }
     );
   }
+  // Tool calls that came back from the client's own turn are judged here, before dispatch: the guard
+  // sees them on the way in, and a refused call stops the turn instead of reaching a provider. This
+  // is the tool stage of the guardrail pipeline; without it the stage had no caller and every mode
+  // behaved like `off`.
+  const toolCallGuard = await judgeInboundToolCalls(body, {
+    apiKeyInfo: (apiKeyInfo ?? null) as any,
+    disabledGuardrails,
+    endpoint: new URL(request.url).pathname,
+    headers: request.headers,
+    log,
+    method: request.method,
+    model: modelStr,
+    signal,
+    stream: body?.stream === true,
+    tokenVault: getActiveRequestTokenVault() ?? null,
+  });
+  if (toolCallGuard.blocked) {
+    log.warn("GUARDRAIL", "Request blocked at the tool stage", {
+      guardrail: toolCallGuard.guardrail,
+      message: toolCallGuard.message,
+    });
+    return logHandlerRejection(
+      errorResponse(
+        HTTP_STATUS.BAD_REQUEST,
+        toolCallGuard.message || "Request rejected: a tool call in this request was refused"
+      ),
+      {
+        path: new URL(request.url).pathname,
+        model: modelStr,
+        requestBody: body ?? null,
+        apiKeyId: apiKeyInfo?.id ?? null,
+        apiKeyName: apiKeyInfo?.name ?? null,
+        correlationId: reqId,
+      }
+    );
+  }
+  body = toolCallGuard.payload;
+
   // Snapshot model BEFORE the guardrail payload (see reconcileGuardrailReroute).
   const modelBeforeGuardrails =
     typeof body?.model === "string" && body.model.length > 0 ? body.model : modelStr;
@@ -1764,7 +1803,9 @@ async function handleAdmittedChat(
  * The inbound guard's protocol label, taken from the request path alone so the request scope exists
  * before any body is parsed. Body-derived format detection stays downstream's job.
  */
-function inboundGuardFormat(request: { url?: unknown } | null | undefined): "chat" | "responses" | "anthropic" {
+function inboundGuardFormat(
+  request: { url?: unknown } | null | undefined
+): "chat" | "responses" | "anthropic" {
   const url = typeof request?.url === "string" ? request.url : "";
   let detected = "openai";
   try {
@@ -1786,9 +1827,8 @@ const handleChatWithAdmission = chatAdmission.withChatAdmission(
   (...args: Parameters<typeof handleChatImplementation>) =>
     runWithRequestTokenVault(() =>
       runWithTurnExecutionOwnership(() =>
-        withInboundGuardScope(
-          { pipeline: "native", format: inboundGuardFormat(args[0]) },
-          () => handleChatImplementation(...args)
+        withInboundGuardScope({ pipeline: "native", format: inboundGuardFormat(args[0]) }, () =>
+          handleChatImplementation(...args)
         )
       )
     )
