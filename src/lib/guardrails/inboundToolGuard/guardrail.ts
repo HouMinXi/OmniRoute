@@ -193,6 +193,21 @@ function inspectEnvOptions(elements: readonly string[], index: number, into: Set
   }
 }
 
+/** Same size the lexical pass and the parser refuse; an argv element has no other bound. */
+const MAX_ARGV_ELEMENT_CHARS = 64 * 1024;
+
+/**
+ * One argv element. The lexical pass refuses a command past the parser's bound; an element reaches it
+ * by another door, so the same bound applies here or a 200 KB element would be walked in full.
+ */
+function judgeArgvElement(element: string, into: Set<RuleId>): void {
+  if (element.length > MAX_ARGV_ELEMENT_CHARS) {
+    into.add("UNANALYSABLE_COMMAND");
+    return;
+  }
+  if (hasSensitiveTarget(element)) into.add("SHELL_SENSITIVE_TARGET");
+}
+
 const SOCKET_TOOLS = new Set(["nc", "ncat", "netcat", "socat"]);
 // `-l` listens; it does not hand the socket to a program, so it is not in this list.
 const EXEC_FLAGS = new Set(["-e", "-c", "--exec", "--sh-exec", "exec:"]);
@@ -240,9 +255,7 @@ function inspectArgvTargets(elements: readonly string[], into: Set<RuleId>): voi
   // judgeTokens matches whole path segments and cannot see those. Split each element on the same
   // separators the command judge uses, so a real path token is caught while a quote that merely
   // sits next to code (`'ok'.key // '.note'`) is not read as one.
-  for (const element of elements) {
-    if (hasSensitiveTarget(element)) into.add("SHELL_SENSITIVE_TARGET");
-  }
+  for (const element of elements) judgeArgvElement(element, into);
   // cp/mv are judged on their own arguments, never by joining the whole argv: `cp crontab -` copies
   // a file called crontab, and a joined line would read that argument as the crontab command.
   // They are found in command position, so `env cp x ~/.bashrc` is covered as well as a bare cp.

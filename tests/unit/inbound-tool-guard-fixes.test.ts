@@ -523,3 +523,16 @@ test("a quoted argument is only looked for inside a bounded window", async () =>
   const elapsed = performance.now() - started;
   assert.ok(elapsed < 250, `judging a 64 KB command took ${elapsed.toFixed(0)} ms`);
 });
+
+test("an argv element past the bound is refused instead of walked", async () => {
+  // An argv element reaches the lexical pass by a door the command-size bound does not cover, so a
+  // 98 KB element was walked in full (19.7 s) and a 234 KB one took 104.7 s without a verdict.
+  const huge = "cat " + "x ".repeat(60 * 1024);
+  const started = performance.now();
+  const rules = await evaluateToolCall(
+    { protocol: "chat", name: "shell", encoding: "json", input: { argv: [huge] } },
+    root
+  );
+  assert.ok(rules.includes("UNANALYSABLE_COMMAND" as never), JSON.stringify(rules));
+  assert.ok(performance.now() - started < 500, "the element was walked in full");
+});
