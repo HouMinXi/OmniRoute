@@ -520,6 +520,38 @@ test("peekSessionStickinessBinding reads the binding written for the same sessio
   assert.equal(otherSession.connectionId, null, "another session must not see the pin");
 });
 
+test("peekSessionStickinessBinding reads a binding under the same caller scope", async () => {
+  const messages = [{ role: "user", content: "Peek caller scope parity" }];
+  const targets = [makeTarget("conn-A"), makeTarget("conn-B")];
+
+  const applied = await applySessionStickiness(targets, messages, "combo-x", {
+    sessionKey: "header:caller-session",
+    callerScope: "key-A",
+  });
+  assert.ok(applied.messageHash);
+  recordStickyBinding(applied.messageHash!, "conn-B");
+
+  const sameCaller = peekSessionStickinessBinding(
+    messages,
+    "combo-x",
+    "header:caller-session",
+    "key-A"
+  );
+  assert.equal(sameCaller.connectionId, "conn-B", "peek must use the writer's caller scope");
+  assert.equal(sameCaller.messageHash, applied.messageHash);
+
+  const otherCaller = peekSessionStickinessBinding(
+    messages,
+    "combo-x",
+    "header:caller-session",
+    "key-B"
+  );
+  assert.equal(otherCaller.connectionId, null, "another API key must not see the pin");
+
+  const unscoped = peekSessionStickinessBinding(messages, "combo-x", "header:caller-session");
+  assert.equal(unscoped.connectionId, null, "an unscoped read must not see a scoped pin");
+});
+
 // ─── Provider-level combos: bind the account that actually served ────────────
 
 function makeProviderTarget(

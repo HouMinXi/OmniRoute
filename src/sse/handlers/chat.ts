@@ -1421,6 +1421,7 @@ async function handleAdmittedChat(
                 settings,
                 body,
                 sessionKey: sessionAffinityKey,
+                callerScope: apiKeyInfo?.id ?? null,
               }),
               provider
             )

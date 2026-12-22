@@ -1166,6 +1166,7 @@ async function orderRuntimeUnitsForStrategy(
     units: executeModeUnits,
     occupancySessionKey: resolveOccupancySessionKey(args.relayOptions),
     stickySessionKey: args.relayOptions?.occupancySessionKey ?? null,
+    stickyCallerScope: args.relayOptions?.apiKeyId ?? null,
     body,
     comboName: combo.name,
     config,

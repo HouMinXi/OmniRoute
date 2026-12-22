@@ -462,7 +462,8 @@ export function peekStickyBinding(messageHash: string): {
 export function peekSessionStickinessBinding(
   messages: Array<{ role?: string; content?: unknown }> | null | undefined,
   namespace?: string,
-  sessionKey?: string | null
+  sessionKey?: string | null,
+  callerScope?: string | null
 ): {
   messageHash: string | null;
   connectionId: string | null;
@@ -472,7 +473,10 @@ export function peekSessionStickinessBinding(
   const rawMessageHash = deriveStickyBaseKey(messages, sessionKey);
   if (!rawMessageHash)
     return { messageHash: null, connectionId: null, modelStr: null, stepKey: null };
-  const messageHash = scopeMessageHash(rawMessageHash, namespace);
+  const messageHash = scopeMessageHash(
+    rawMessageHash,
+    scopedStickyNamespace(namespace, callerScope)
+  );
   const entry = stickyMap.get(messageHash);
   if (!entry) return { messageHash, connectionId: null, modelStr: null, stepKey: null };
   if (Date.now() - entry.lastUsedAt > TTL_MS) {
@@ -629,6 +633,14 @@ function promotePinnedHead(
   };
 }
 
+/** Fold the caller (API key id) into the namespace so two callers never read or extend each other's pin. */
+function scopedStickyNamespace(
+  namespace: string | undefined,
+  callerScope: string | null | undefined
+): string | undefined {
+  return callerScope ? `${namespace ?? ""}\0${callerScope}` : namespace;
+}
+
 /**
  * Resolve the sticky key for this request, or null when the request carries nothing that can own
  * a pin. A provider-level combo has no account of its own, so only a real session identity may
@@ -648,9 +660,10 @@ function resolvePinKey(
   if (!rawMessageHash) return null;
   // Fold the caller into the namespace so a first-message fingerprint cannot cross callers: two API
   // keys that open with the same text must not read or extend each other's pin.
-  const callerScope = options?.callerScope ?? null;
-  const scopedNamespace = callerScope ? `${namespace ?? ""}\0${callerScope}` : namespace;
-  return scopeMessageHash(rawMessageHash, scopedNamespace);
+  return scopeMessageHash(
+    rawMessageHash,
+    scopedStickyNamespace(namespace, options?.callerScope ?? null)
+  );
 }
 
 /**
