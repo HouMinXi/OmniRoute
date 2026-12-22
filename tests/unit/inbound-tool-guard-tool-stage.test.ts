@@ -359,3 +359,28 @@ test("a call whose arguments do not parse is reported as malformed", async () =>
     registerDefaultGuardrails();
   }
 });
+
+test("a custom tool call that already ran is not refused", async () => {
+  const previous = process.env.INBOUND_TOOL_GUARD_MODE;
+  try {
+    process.env.INBOUND_TOOL_GUARD_MODE = "block";
+    resetGuardrailsForTests();
+    registerDefaultGuardrails();
+    const outcome = await judgeInboundToolCalls(
+      {
+        model: "m",
+        input: [
+          { type: "custom_tool_call", call_id: "cc1", name: "bash", input: "cat /etc/shadow" },
+          { type: "custom_tool_call_output", call_id: "cc1", output: "root:x" },
+        ],
+      },
+      { disabledGuardrails: [] }
+    );
+    assert.equal(outcome.blocked, false, "an honest replay of a custom call was refused");
+  } finally {
+    if (previous === undefined) delete process.env.INBOUND_TOOL_GUARD_MODE;
+    else process.env.INBOUND_TOOL_GUARD_MODE = previous;
+    resetGuardrailsForTests();
+    registerDefaultGuardrails();
+  }
+});

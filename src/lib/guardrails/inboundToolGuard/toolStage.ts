@@ -129,7 +129,11 @@ function answersInMessage(message: unknown, position: number): Answer[] {
 
 function answersInItem(item: unknown, position: number): Answer[] {
   const entry = item as { type?: unknown; call_id?: unknown };
-  if (entry?.type !== "function_call_output" || entry.call_id === undefined) return [];
+  // A custom tool's output answers its call the same way a function's does; recognising only the
+  // function form refused an honest replay of a custom call.
+  if (entry?.type !== "function_call_output" && entry?.type !== "custom_tool_call_output")
+    return [];
+  if (entry.call_id === undefined) return [];
   return [{ id: String(entry.call_id), position }];
 }
 
