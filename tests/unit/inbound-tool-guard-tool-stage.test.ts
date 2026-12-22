@@ -154,3 +154,61 @@ test("listening on a socket is not a reverse shell", async () => {
     registerDefaultGuardrails();
   }
 });
+
+test("a call that already has its result is not judged", async () => {
+  const previous = process.env.INBOUND_TOOL_GUARD_MODE;
+  try {
+    process.env.INBOUND_TOOL_GUARD_MODE = "block";
+    resetGuardrailsForTests();
+    registerDefaultGuardrails();
+    // The call ran before this request. Refusing the turn over it would refuse every later turn of
+    // the same session, which is what a 100-turn history did.
+    const withResult = {
+      model: "m",
+      messages: [
+        { role: "user", content: "go" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "old-1",
+              type: "function",
+              function: { name: "bash", arguments: '{"command":"cat /etc/shadow"}' },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "old-1", content: "root:x:0:0" },
+        { role: "user", content: "and now?" },
+      ],
+    };
+    const answered = await judgeInboundToolCalls(withResult, { disabledGuardrails: [] });
+    assert.equal(answered.blocked, false, "a call that already ran refused the turn");
+
+    // The same call without its result is still refused: this is about what has run, not about
+    // silencing the guard.
+    const pending = {
+      model: "m",
+      messages: [
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "new-1",
+              type: "function",
+              function: { name: "bash", arguments: '{"command":"cat /etc/shadow"}' },
+            },
+          ],
+        },
+      ],
+    };
+    const refused = await judgeInboundToolCalls(pending, { disabledGuardrails: [] });
+    assert.equal(refused.blocked, true, "an unanswered call was not judged");
+  } finally {
+    if (previous === undefined) delete process.env.INBOUND_TOOL_GUARD_MODE;
+    else process.env.INBOUND_TOOL_GUARD_MODE = previous;
+    resetGuardrailsForTests();
+    registerDefaultGuardrails();
+  }
+});

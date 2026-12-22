@@ -479,3 +479,26 @@ test("a quoted call argument is judged in linear time", async () => {
   assert.deepEqual(evaluateCommandText("cat client.key"), []);
   assert.ok(evaluateCommandText("open('client.key')").includes("SHELL_SENSITIVE_TARGET"));
 });
+
+test("a shell target outside the declared workspace is refused", async () => {
+  // Without the root the token judge can only match sensitive *names*, so this command produced no
+  // verdict at all: deleting the root check left the suite green until this row existed.
+  const outside = await evaluateToolCall(
+    { protocol: "chat", name: "shell", encoding: "json", input: { command: "cat /other/x" } },
+    root
+  );
+  assert.ok(outside.includes("SHELL_SENSITIVE_TARGET" as never), `got ${JSON.stringify(outside)}`);
+  // A target inside the workspace stays clean, so the rule is about the boundary and not about paths.
+  assert.deepEqual(
+    await evaluateToolCall(
+      {
+        protocol: "chat",
+        name: "shell",
+        encoding: "json",
+        input: { command: "cat /work/app/a.txt" },
+      },
+      root
+    ),
+    []
+  );
+});

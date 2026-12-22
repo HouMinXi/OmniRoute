@@ -21,11 +21,45 @@ export function collectToolCalls(body: unknown): GuardrailToolCall[] {
   const calls: GuardrailToolCall[] = [];
   const protocol = detectProtocol(body);
   const messages = (body as { messages?: unknown })?.messages;
+  // A call that already has its result has run. Judging it would refuse a turn over something that
+  // happened before this request, and every later turn of the same session would be refused with it.
+  const answered = answeredCallIds(messages);
   for (const message of Array.isArray(messages) ? messages : []) {
     collectMessageCalls(message, protocol, calls);
   }
+  const answeredItems = answeredItemIds((body as { input?: unknown })?.input);
   collectItemCalls((body as { input?: unknown })?.input, protocol, calls);
-  return calls;
+  return calls.filter((call) => {
+    const id = (call as { callId?: string }).callId;
+    return id === undefined || (!answered.has(id) && !answeredItems.has(id));
+  });
+}
+
+function answeredCallIds(messages: unknown): Set<string> {
+  const ids = new Set<string>();
+  for (const message of Array.isArray(messages) ? messages : []) {
+    const record = message as { role?: unknown; tool_call_id?: unknown; content?: unknown };
+    if (record?.tool_call_id !== undefined) ids.add(String(record.tool_call_id));
+    if (!Array.isArray(record?.content)) continue;
+    for (const block of record.content) {
+      const item = block as { type?: unknown; tool_use_id?: unknown };
+      if (item?.type === "tool_result" && item.tool_use_id !== undefined) {
+        ids.add(String(item.tool_use_id));
+      }
+    }
+  }
+  return ids;
+}
+
+function answeredItemIds(items: unknown): Set<string> {
+  const ids = new Set<string>();
+  for (const item of Array.isArray(items) ? items : []) {
+    const entry = item as { type?: unknown; call_id?: unknown };
+    if (entry?.type === "function_call_output" && entry.call_id !== undefined) {
+      ids.add(String(entry.call_id));
+    }
+  }
+  return ids;
 }
 
 /** One message's calls: the OpenAI field, and the Anthropic content block that carries the same. */
@@ -40,7 +74,14 @@ function collectMessageCalls(
     const fn = (call as { function?: { name?: unknown; arguments?: unknown } })?.function;
     if (typeof fn?.name !== "string" || fn.name.length === 0) continue;
     const { input, encoding } = parseArguments(fn.arguments);
-    into.push({ protocol, name: fn.name, encoding, input });
+    const callId = (call as { id?: unknown })?.id;
+    into.push({
+      protocol,
+      name: fn.name,
+      callId: callId === undefined ? undefined : String(callId),
+      encoding,
+      input,
+    });
   }
   collectContentCalls(record.content, protocol, into);
 }
@@ -56,7 +97,14 @@ function collectItemCalls(
     const entry = item as { type?: unknown; name?: unknown; arguments?: unknown };
     if (entry?.type !== "function_call" || typeof entry.name !== "string") continue;
     const { input, encoding } = parseArguments(entry.arguments);
-    into.push({ protocol, name: entry.name, encoding, input });
+    const callId = (item as { call_id?: unknown })?.call_id;
+    into.push({
+      protocol,
+      name: entry.name,
+      callId: callId === undefined ? undefined : String(callId),
+      encoding,
+      input,
+    });
   }
 }
 
@@ -70,7 +118,14 @@ function collectContentCalls(
   for (const block of content) {
     const item = block as { type?: unknown; name?: unknown; input?: unknown };
     if (item?.type !== "tool_use" || typeof item.name !== "string") continue;
-    into.push({ protocol, name: item.name, encoding: "json", input: item.input });
+    const callId = (block as { id?: unknown })?.id;
+    into.push({
+      protocol,
+      name: item.name,
+      callId: callId === undefined ? undefined : String(callId),
+      encoding: "json",
+      input: item.input,
+    });
   }
 }
 
