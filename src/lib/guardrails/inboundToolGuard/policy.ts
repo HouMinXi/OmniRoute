@@ -296,8 +296,7 @@ export function hasSensitiveTarget(command: string): boolean {
     // close and the call must return before anything else: `open('client.key')`, `open('client.key',
     // 'r')`. `'ok'.key)`, `obj.key` and `'ok'.key // 'note'` never close a quote first, so they stay code.
     const rest = command.slice(start + raw.length);
-    const quotedArgument =
-      /^(?:\s+[A-Za-z0-9_.\-]+)?\s*['"](?:[\s,]+|['"][A-Za-z0-9_.\-]*['"])*\)/.test(rest);
+    const quotedArgument = closesAsQuotedArgument(rest);
     if (!/[\/\\]/.test(raw) && /\.(?:pem|p12|pfx|key|keystore|jks)$/i.test(raw) && !quotedArgument)
       continue;
     if (/^~root(?:\/|$)/.test(raw)) return true;
@@ -318,6 +317,58 @@ export function hasSensitivePathToken(raw: string, root: string | null = null): 
   // `/root` counts anywhere it appears as a segment; a bare `root` is a user name far more often
   // (`crontab -l -u root`), and `../root/...` is a real path to the same directory.
   return normalized !== "root" && rootPath.test(normalized);
+}
+
+/**
+ * Whether the text after a bare word closes a quoted call argument and returns. Scanned linearly: the
+ * regular expression this replaces nested an alternation inside a star, so a caller could hand the
+ * guard a command it would never finish judging.
+ */
+function closesAsQuotedArgument(rest: string): boolean {
+  const cursor = { at: 0 };
+  skipSpaces(rest, cursor);
+  if (isWordChar(rest[cursor.at])) {
+    skipWord(rest, cursor);
+    skipSpaces(rest, cursor);
+  }
+  const quote = rest[cursor.at];
+  if (quote !== "'" && quote !== '"') return false;
+  cursor.at++;
+  return closesQuoteChain(rest, cursor, quote);
+}
+
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_.-]/.test(ch);
+}
+
+function skipWord(text: string, cursor: { at: number }): void {
+  while (isWordChar(text[cursor.at])) cursor.at++;
+}
+
+function skipSpaces(text: string, cursor: { at: number }): void {
+  while (cursor.at < text.length && /\s/.test(text[cursor.at])) cursor.at++;
+}
+
+/**
+ * The star in the expression this replaces accepted two things: a run of spaces or commas, and a
+ * quoted word (`'ok'`). Anything else ends the argument, so the closing `)` has to arrive as part of
+ * one of those.
+ */
+function closesQuoteChain(text: string, cursor: { at: number }, quote: string): boolean {
+  while (cursor.at < text.length) {
+    if (text[cursor.at] === ")") return true;
+    if (/[\s,]/.test(text[cursor.at])) {
+      while (cursor.at < text.length && /[\s,]/.test(text[cursor.at])) cursor.at++;
+      continue;
+    }
+    if (text[cursor.at] !== quote && text[cursor.at] !== '"' && text[cursor.at] !== "'")
+      return false;
+    cursor.at++;
+    skipWord(text, cursor);
+    if (text[cursor.at] !== '"' && text[cursor.at] !== "'") return false;
+    cursor.at++;
+  }
+  return false;
 }
 
 function matchedCommandRules(command: string): RuleId[] {

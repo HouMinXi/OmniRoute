@@ -463,3 +463,19 @@ test("an argv that hands a socket to a shell is a reverse shell", async () => {
     );
   }
 });
+
+test("a quoted call argument is judged in linear time", async () => {
+  // The expression this replaced nested an alternation inside a star, so a command of a few hundred
+  // bytes with spaces and quotes after a bare word never finished judging — synchronously, in the
+  // request path, and the call stays in history so every later request stalls too.
+  const hostile = "cat x.key" + " ".repeat(1200) + "'" + " ".repeat(1200);
+  const started = performance.now();
+  evaluateCommandText(hostile);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 250, `judging a 2.4 KB command took ${elapsed.toFixed(0)} ms`);
+
+  // The shape it was written for still holds: `cat client.key` is exempt because the word closes a
+  // quoted argument (`'client.key'`), while code that merely names it stays caught.
+  assert.deepEqual(evaluateCommandText("cat client.key"), []);
+  assert.ok(evaluateCommandText("open('client.key')").includes("SHELL_SENSITIVE_TARGET"));
+});
