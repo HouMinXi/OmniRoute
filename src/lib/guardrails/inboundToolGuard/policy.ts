@@ -325,11 +325,16 @@ export function hasSensitivePathToken(raw: string, root: string | null = null): 
  * regular expression this replaces nested an alternation inside a star, so a caller could hand the
  * guard a command it would never finish judging.
  */
+// Wide enough for a real call argument and its closing paren, narrow enough that the walk cannot reach
+// the end of a 64 KB command: at 64 characters a bare `client.key` whose call closes further away was
+// read as code, and the lexical pass cost 9.2 s before the window existed.
+const QUOTED_ARGUMENT_WINDOW = 512;
+
 function closesAsQuotedArgument(text: string, from: number): boolean {
   // A call argument that does not close within this window is not one: the caller is code, and the
   // command is judged. Without the window every token scanned to the end of the line, which made the
   // pass cost the square of its input.
-  const cursor = { at: from, end: Math.min(text.length, from + 64) };
+  const cursor = { at: from, end: Math.min(text.length, from + QUOTED_ARGUMENT_WINDOW) };
   const rest = text;
   skipSpaces(rest, cursor);
   if (isWordChar(rest[cursor.at])) {

@@ -534,6 +534,8 @@ test("an argv element past the bound is refused instead of walked", async () => 
     root
   );
   assert.ok(rules.includes("UNANALYSABLE_COMMAND" as never), JSON.stringify(rules));
+  // The rules assertion is what bites; the timing is a coarse guard against a future regression that
+  // keeps the rule but walks the element anyway.
   assert.ok(performance.now() - started < 500, "the element was walked in full");
 });
 
@@ -547,4 +549,9 @@ test("a dense quoted chain is judged inside the size bound's time", async () => 
   evaluateCommandText(dense);
   const elapsed = performance.now() - started;
   assert.ok(elapsed < 1500, `judging a dense 64 KB chain took ${elapsed.toFixed(0)} ms`);
+
+  // The window has to be wide enough for a real call argument: at 64 characters a bare `client.key`
+  // whose call closed further away was read as code and stopped being caught.
+  const far = "open('x" + " ".repeat(200) + "client.key')";
+  assert.ok(evaluateCommandText(far).includes("SHELL_SENSITIVE_TARGET" as never));
 });

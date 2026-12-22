@@ -417,9 +417,20 @@ export async function evaluateToolCall(
  * or a rewritten body cannot change what an in-flight request is checked against. Monitor records
  * findings without blocking; off is not registered into the pipeline at all.
  */
-/** How a refusal names the call it refused: the tool, and its id when the client gave one. */
+// Long enough to identify a call, short enough that a client cannot write a log line with it.
+const MAX_LABEL_CHARS = 64;
+
+/**
+ * How a refusal names the call it refused: the tool, and its id when the client gave one. Both are
+ * client bytes, so control characters are replaced and the result is capped — a 200 KB call id must
+ * not become a 200 KB log line or forge one with a newline.
+ */
 function callLabel(call: GuardrailToolCall): string {
-  return call.callId === undefined ? call.name : `${call.name}:${call.callId}`;
+  const bare = call.callId === undefined ? call.name : `${call.name}:${call.callId}`;
+  const printable = bare.replace(/[\u0000-\u001f\u007f]/g, "?");
+  return printable.length > MAX_LABEL_CHARS
+    ? `${printable.slice(0, MAX_LABEL_CHARS)}...`
+    : printable;
 }
 
 export class InboundToolGuard extends BaseGuardrail {

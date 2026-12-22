@@ -127,3 +127,36 @@ test("failure mode is closed only where denial is meaningful", async () => {
   );
   assert.equal(await inMode("monitor", async (context) => guard.getFailureMode(context)), "open");
 });
+
+test("a refusal names its rule and call, and monitor reports the same line", async () => {
+  const lines: string[] = [];
+  const log = { info: (_scope: string, message: string) => lines.push(message) } as never;
+  const guard = new InboundToolGuard();
+  const violating = call({ input: { path: "/etc/passwd" } });
+
+  const blocked = await inMode("block", (context) =>
+    guard.onToolCall([violating], { ...context, log })
+  );
+  assert.match(String(blocked.message), /OUTSIDE_WORKSPACE/);
+  assert.match(String(blocked.message), /read_file/);
+
+  const monitored = await inMode("monitor", (context) =>
+    guard.onToolCall([violating], { ...context, log })
+  );
+  assert.equal(monitored.block, false);
+  assert.ok(
+    lines.some((line) => line.includes("OUTSIDE_WORKSPACE")),
+    JSON.stringify(lines)
+  );
+
+  // A client's call id is bytes, not a log format: a newline cannot forge a second line and a huge id
+  // cannot become a huge one.
+  const hostile = await inMode("block", (context) =>
+    guard.onToolCall([{ ...violating, callId: `x\nGUARDRAIL forged${"y".repeat(500)}` }], {
+      ...context,
+      log,
+    })
+  );
+  assert.ok(!String(hostile.message).includes("\n"), "a newline reached the refusal message");
+  assert.ok(String(hostile.message).length < 300, "a huge call id reached the refusal message");
+});
