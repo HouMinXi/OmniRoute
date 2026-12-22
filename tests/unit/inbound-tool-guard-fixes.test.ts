@@ -536,3 +536,15 @@ test("an argv element past the bound is refused instead of walked", async () => 
   assert.ok(rules.includes("UNANALYSABLE_COMMAND" as never), JSON.stringify(rules));
   assert.ok(performance.now() - started < 500, "the element was walked in full");
 });
+
+test("a dense quoted chain is judged inside the size bound's time", async () => {
+  // Thirteen thousand `'a'` tokens in one `python3 -c` line: the quote walk followed the chain to the
+  // end of the command for every token, so this line took 9.2 s. The look stops after 64 characters.
+  const parts: string[] = [];
+  for (let bytes = 0; bytes < 65_525; bytes += 5) parts.push("'a'");
+  const dense = `python3 -c "print([${parts.join(", ")}])"`.slice(0, 65_525);
+  const started = performance.now();
+  evaluateCommandText(dense);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1500, `judging a dense 64 KB chain took ${elapsed.toFixed(0)} ms`);
+});

@@ -417,6 +417,11 @@ export async function evaluateToolCall(
  * or a rewritten body cannot change what an in-flight request is checked against. Monitor records
  * findings without blocking; off is not registered into the pipeline at all.
  */
+/** How a refusal names the call it refused: the tool, and its id when the client gave one. */
+function callLabel(call: GuardrailToolCall): string {
+  return call.callId === undefined ? call.name : `${call.name}:${call.callId}`;
+}
+
 export class InboundToolGuard extends BaseGuardrail {
   constructor() {
     // Ahead of the credential and PII maskers: tool arguments are judged on the bytes the client
@@ -443,11 +448,23 @@ export class InboundToolGuard extends BaseGuardrail {
 
     const root = scope?.snapshot.workspaceRoot ?? null;
     const rules = new Set<RuleId>();
-    for (const call of calls) addAll(rules, await evaluateToolCall(call, root));
+    const answers = new Map<RuleId, string>();
+    for (const call of calls) {
+      const found = await evaluateToolCall(call, root);
+      addAll(rules, found);
+      // The first call that earned a rule names itself, so a refusal says which call it refused and
+      // on which rule instead of one constant sentence.
+      for (const rule of found) if (!answers.has(rule)) answers.set(rule, callLabel(call));
+    }
     if (rules.size === 0) return { block: false };
 
     const meta = { rules: [...rules] };
-    if (mode === "monitor") return { block: false, meta };
-    return { block: true, message: "Tool call rejected by policy", meta };
+    const detail = [...rules].map((rule) => `${rule} (${answers.get(rule) ?? "call"})`).join(", ");
+    if (mode === "monitor") {
+      // A monitor deployment is looking for these; at debug they never reached an operator.
+      context.log?.info?.("GUARDRAIL", `inbound tool call findings: ${detail}`);
+      return { block: false, meta };
+    }
+    return { block: true, message: `Tool call rejected by policy: ${detail}`, meta };
   }
 }
