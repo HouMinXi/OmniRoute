@@ -437,6 +437,59 @@ test("dispatch rechecks capacity after a successful cached-credential preflight"
   }
 });
 
+test("a weighted configured pin counts an API key's continuing session as sticky", async () => {
+  await settingsDb.updateSettings({ sessionAffinityTtlMs: 0 });
+  const a = await seedAccount("weighted-api-a", 1, 1);
+  const b = await seedAccount("weighted-api-b", 2, null);
+  await combosDb.createCombo({
+    name: "weighted-api-pin",
+    strategy: "weighted",
+    models: [
+      { model: "openai/gpt-4.1", connectionId: a.id, weight: 1 },
+      { model: "openai/gpt-4.1", connectionId: b.id, weight: 0 },
+    ],
+    config: {
+      respectPinnedSessionAdmission: true,
+      maxRetries: 0,
+      retryDelayMs: 0,
+      fallbackDelayMs: 0,
+    },
+  });
+  const apiKeysDb = await import("../../src/lib/db/apiKeys.ts");
+  const key = await apiKeysDb.createApiKey("weighted-api-key", "machine-test", []);
+  const dispatched = stubOpenAI();
+  const call = (session: string) =>
+    handleChat(
+      buildRequest({
+        authKey: key.key,
+        headers: { "x-session-id": session },
+        body: {
+          model: "weighted-api-pin",
+          stream: false,
+          messages: [{ role: "user", content: `synthetic ${session}` }],
+        },
+      })
+    );
+
+  const first = await call("weighted-api-session");
+  assert.equal(first.status, 200, await first.text());
+  assert.deepEqual(dispatched, [a.token]);
+
+  // A is at its new-session threshold. The continuing conversation must keep its configured pin.
+  const release = await occupy(a, 1);
+  try {
+    const second = await call("weighted-api-session");
+    assert.equal(second.status, 200, await second.text());
+    assert.deepEqual(
+      dispatched,
+      [a.token, a.token],
+      "the same API key must see its own sticky binding during pre-stickiness eligibility"
+    );
+  } finally {
+    release();
+  }
+});
+
 test("a wider step allowlist cannot retarget an opted-in pin to an affinity sibling", async () => {
   const a = await seedAccount("configured-wide-a", 1, 1);
   const b = await seedAccount("configured-wide-b", 2, null);

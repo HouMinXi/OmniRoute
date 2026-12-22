@@ -383,7 +383,8 @@ async function previewJevSessionStickiness(
     deps.body as { messages?: unknown; input?: unknown }
   );
   const sessionKey = deps.relayOptions?.occupancySessionKey ?? null;
-  const binding = peekSessionStickinessBinding(messages, deps.combo.name, sessionKey);
+  const callerScope = deps.relayOptions?.apiKeyId ?? null;
+  const binding = peekSessionStickinessBinding(messages, deps.combo.name, sessionKey, callerScope);
   const noPin: ApplyStickinessResult = {
     targets,
     messageHash: binding.messageHash,
@@ -397,7 +398,7 @@ async function previewJevSessionStickiness(
   const previewTargets = (await expandForPinnedAccount(deps, targets, binding)) ?? targets;
   const stickyPreview = await applySessionStickiness(previewTargets, messages, deps.combo.name, {
     sessionKey,
-    callerScope: deps.relayOptions?.apiKeyId ?? null,
+    callerScope,
   });
   const sticky = {
     ...stickyPreview,

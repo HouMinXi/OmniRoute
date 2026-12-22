@@ -38,6 +38,8 @@ type JevRuntimeUnitArgs = {
    * wants; the pin is written under the raw key, so reading it must use the same value.
    */
   stickySessionKey?: string | null;
+  /** API key id that owns the sticky binding; must match the writer's caller scope. */
+  stickyCallerScope?: string | null;
   units: ResolvedComboUnit[];
   body: Record<string, unknown>;
   comboName: string;
@@ -217,7 +219,8 @@ export async function orderJevRuntimeUnits(
     : peekSessionStickinessBinding(
         normalizeStickinessMessages(args.body),
         args.comboName,
-        args.stickySessionKey ?? null
+        args.stickySessionKey ?? null,
+        args.stickyCallerScope ?? null
       );
   const hasPromptCachePin =
     pin.modelStr === null && resolvePromptCacheAffinityKey(args.body) !== null;
