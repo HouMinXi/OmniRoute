@@ -327,9 +327,9 @@ export function hasSensitivePathToken(raw: string, root: string | null = null): 
  */
 function closesAsQuotedArgument(text: string, from: number): boolean {
   // A call argument that does not close within this window is not one: the caller is code, and the
-  // command is judged. Without the window every token scanned to the end of the line and the pass
-  // cost the square of its input.
-  const cursor = { at: from, end: Math.min(text.length, from + 512) };
+  // command is judged. Without the window every token scanned to the end of the line, which made the
+  // pass cost the square of its input.
+  const cursor = { at: from, end: Math.min(text.length, from + 64) };
   const rest = text;
   skipSpaces(rest, cursor);
   if (isWordChar(rest[cursor.at])) {

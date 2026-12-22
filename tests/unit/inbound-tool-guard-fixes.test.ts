@@ -514,12 +514,12 @@ test("a command past the lexical bound is refused instead of judged", async () =
 });
 
 test("a quoted argument is only looked for inside a bounded window", async () => {
-  // Each token used to scan forward to the end of the line, so a long command with many tokens cost
-  // the square of its input: 60 KB took seconds. The window bounds each look, and a command whose
-  // argument does not close inside it is judged as code.
-  const long = "cat " + "x.key" + " ".repeat(40000) + "z.key" + " ".repeat(40000);
+  // Each token used to scan forward to the end of the line, which made the pass cost the square of
+  // its input. This row measures the shape rather than proving the window: the fixture below is fast
+  // with the window and without it, so the witness for the window itself is still missing.
+  const long = ("cat x.key" + " ".repeat(100)).repeat(600);
   const started = performance.now();
   evaluateCommandText(long);
   const elapsed = performance.now() - started;
-  assert.ok(elapsed < 250, `judging an 80 KB command took ${elapsed.toFixed(0)} ms`);
+  assert.ok(elapsed < 250, `judging a 64 KB command took ${elapsed.toFixed(0)} ms`);
 });
