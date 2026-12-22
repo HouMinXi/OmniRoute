@@ -307,10 +307,14 @@ export function hasSensitiveTarget(command: string): boolean {
 }
 
 /** One token, judged with the same sensitive surface the path branch uses. */
-export function hasSensitivePathToken(raw: string): boolean {
+export function hasSensitivePathToken(raw: string, root: string | null = null): boolean {
   const normalized = normalizeLexicalPath(raw).toLowerCase();
   if (sensitivePathNames.test(normalized)) return true;
-  if (evaluatePathTarget(raw, null).includes("SENSITIVE_FILE_ACCESS")) return true;
+  // A declared workspace is what makes `OUTSIDE_WORKSPACE` decidable; without one only the name rules
+  // apply, which is what every caller got before this parameter existed.
+  const judged = evaluatePathTarget(raw, root);
+  if (judged.includes("SENSITIVE_FILE_ACCESS")) return true;
+  if (root !== null && judged.includes("OUTSIDE_WORKSPACE")) return true;
   // `/root` counts anywhere it appears as a segment; a bare `root` is a user name far more often
   // (`crontab -l -u root`), and `../root/...` is a real path to the same directory.
   return normalized !== "root" && rootPath.test(normalized);
@@ -361,13 +365,17 @@ export function isAmbiguousTarget(token: string): boolean {
  * reported as unanalysable rather than split into plausible-looking words.
  */
 /** Judge already-split words: a NUL is unanalysable, a sensitive name is caught, an ambiguous one is flagged. */
-export function judgeTokens(tokens: readonly string[], into: Set<RuleId>): void {
+export function judgeTokens(
+  tokens: readonly string[],
+  into: Set<RuleId>,
+  root: string | null = null
+): void {
   for (const token of tokens) {
     if (token.includes("\0")) {
       into.add("UNANALYSABLE_COMMAND");
       continue;
     }
-    if (hasSensitivePathToken(token)) {
+    if (hasSensitivePathToken(token, root)) {
       into.add("SHELL_SENSITIVE_TARGET");
       continue;
     }
@@ -375,7 +383,10 @@ export function judgeTokens(tokens: readonly string[], into: Set<RuleId>): void 
   }
 }
 
-export async function evaluateCommandStructure(command: string): Promise<readonly RuleId[]> {
+export async function evaluateCommandStructure(
+  command: string,
+  root: string | null = null
+): Promise<readonly RuleId[]> {
   if (typeof command !== "string" || command.length === 0) return [];
   const rules = new Set<RuleId>();
   const analysis = await analyzeShellCommand(command);
@@ -383,15 +394,18 @@ export async function evaluateCommandStructure(command: string): Promise<readonl
   for (const simple of analysis.commands) {
     // The same predicate the lexical pass uses, so a system path or a `/root` segment is judged
     // identically whether it arrived as a `path` argument or inside a command line.
-    judgeTokens([...simple.argv, ...simple.redirections], rules);
+    judgeTokens([...simple.argv, ...simple.redirections], rules, root);
   }
   return [...rules];
 }
 
 /** Both views of one command line: the known-dangerous patterns, and the parsed argv targets. */
-export async function evaluateCommandDeep(command: string): Promise<readonly RuleId[]> {
+export async function evaluateCommandDeep(
+  command: string,
+  root: string | null = null
+): Promise<readonly RuleId[]> {
   const [structural, lexical] = await Promise.all([
-    evaluateCommandStructure(command),
+    evaluateCommandStructure(command, root),
     Promise.resolve(evaluateCommandText(command)),
   ]);
   return [...new Set([...structural, ...lexical])];

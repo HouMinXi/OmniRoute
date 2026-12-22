@@ -229,8 +229,12 @@ async function inspectShellBodies(elements: readonly string[], into: Set<RuleId>
   }
 }
 
-async function inspectArgv(elements: readonly string[], into: Set<RuleId>): Promise<void> {
-  judgeTokens(elements, into);
+async function inspectArgv(
+  elements: readonly string[],
+  into: Set<RuleId>,
+  root: string | null
+): Promise<void> {
+  judgeTokens(elements, into, root);
   for (let index = 0; index < elements.length; index++) {
     if (basenameOf(elements[index]) === "env" && isCommandSlot(elements, index)) {
       inspectEnvOptions(elements, index, into);
@@ -240,33 +244,47 @@ async function inspectArgv(elements: readonly string[], into: Set<RuleId>): Prom
   await inspectShellBodies(elements, into);
 }
 
-async function inspectCommandField(value: unknown, into: Set<RuleId>): Promise<void> {
-  if (typeof value === "string") addAll(into, await evaluateCommandDeep(value));
+async function inspectCommandField(
+  value: unknown,
+  into: Set<RuleId>,
+  root: string | null
+): Promise<void> {
+  if (typeof value === "string") addAll(into, await evaluateCommandDeep(value, root));
   else if (Array.isArray(value)) {
     await inspectArgv(
       value.filter((entry): entry is string => typeof entry === "string"),
-      into
+      into,
+      root
     );
   }
 }
 
-async function inspectCommandList(value: unknown, into: Set<RuleId>): Promise<void> {
+async function inspectCommandList(
+  value: unknown,
+  into: Set<RuleId>,
+  root: string | null
+): Promise<void> {
   for (const entry of Array.isArray(value) ? value : [value]) {
-    if (typeof entry === "string") addAll(into, await evaluateCommandDeep(entry));
+    if (typeof entry === "string") addAll(into, await evaluateCommandDeep(entry, root));
   }
 }
 
-async function inspectCommands(input: unknown, into: Set<RuleId>): Promise<void> {
+async function inspectCommands(
+  input: unknown,
+  into: Set<RuleId>,
+  root: string | null
+): Promise<void> {
   if (Array.isArray(input)) {
-    for (const element of input) await inspectCommands(element, into);
+    for (const element of input) await inspectCommands(element, into, root);
     return;
   }
   if (!isPlainObject(input)) return;
   for (const [key, value] of Object.entries(input)) {
     const field = key.toLowerCase();
-    if (commandTextKeys.has(field) || argvKeys.has(field)) await inspectCommandField(value, into);
-    else if (commandListKeys.has(field)) await inspectCommandList(value, into);
-    else await inspectCommands(value, into);
+    if (commandTextKeys.has(field) || argvKeys.has(field))
+      await inspectCommandField(value, into, root);
+    else if (commandListKeys.has(field)) await inspectCommandList(value, into, root);
+    else await inspectCommands(value, into, root);
   }
 }
 
@@ -332,8 +350,8 @@ export async function evaluateToolCall(
   for (const target of collected.targets) addAll(rules, evaluatePathTarget(target, root));
 
   // A shell tool whose whole input is the command text carries no wrapping object.
-  if (typeof input === "string") addAll(rules, await evaluateCommandDeep(input));
-  await inspectCommands(input, rules);
+  if (typeof input === "string") addAll(rules, await evaluateCommandDeep(input, root));
+  await inspectCommands(input, rules, root);
   inspectPatches(input, rules, root);
   return [...rules];
 }
