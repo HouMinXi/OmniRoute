@@ -324,3 +324,38 @@ test("a custom tool call is collected", async () => {
     registerDefaultGuardrails();
   }
 });
+
+test("a call whose arguments do not parse is reported as malformed", async () => {
+  const previous = process.env.INBOUND_TOOL_GUARD_MODE;
+  try {
+    process.env.INBOUND_TOOL_GUARD_MODE = "block";
+    resetGuardrailsForTests();
+    registerDefaultGuardrails();
+    const outcome = await judgeInboundToolCalls(
+      {
+        model: "m",
+        messages: [
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "c1",
+                type: "function",
+                function: { name: "bash", arguments: '{"command":"cat /e' },
+              },
+            ],
+          },
+        ],
+      },
+      { disabledGuardrails: [] }
+    );
+    // A truncated payload is not a shell command; it is a payload the guard could not read.
+    assert.equal(outcome.blocked, true, "a truncated argument string was not refused");
+  } finally {
+    if (previous === undefined) delete process.env.INBOUND_TOOL_GUARD_MODE;
+    else process.env.INBOUND_TOOL_GUARD_MODE = previous;
+    resetGuardrailsForTests();
+    registerDefaultGuardrails();
+  }
+});

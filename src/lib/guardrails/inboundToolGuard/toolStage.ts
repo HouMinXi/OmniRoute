@@ -1,14 +1,17 @@
 import type { GuardrailContext, GuardrailToolCall } from "@/lib/guardrails/base";
 import { guardrailRegistry } from "@/lib/guardrails/registry";
 
+/**
+ * A tool's arguments are JSON, and a call whose arguments do not parse is a call the guard cannot
+ * read. It stays `json` with the raw text so the malformed branch reports it; labelling it `text`
+ * would have the guard judge a truncated payload as if it were a shell command.
+ */
 function parseArguments(raw: unknown): { input: unknown; encoding: GuardrailToolCall["encoding"] } {
-  if (typeof raw !== "string") {
-    return { input: raw, encoding: raw === undefined ? "text" : "json" };
-  }
+  if (typeof raw !== "string") return { input: raw, encoding: "json" };
   try {
     return { input: JSON.parse(raw), encoding: "json" };
   } catch {
-    return { input: raw, encoding: "text" };
+    return { input: raw, encoding: "json" };
   }
 }
 
