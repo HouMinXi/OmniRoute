@@ -295,8 +295,9 @@ export function hasSensitiveTarget(command: string): boolean {
     // A bare certificate-looking word is a file only inside a quoted call argument. The quote must
     // close and the call must return before anything else: `open('client.key')`, `open('client.key',
     // 'r')`. `'ok'.key)`, `obj.key` and `'ok'.key // 'note'` never close a quote first, so they stay code.
-    const rest = command.slice(start + raw.length);
-    const quotedArgument = closesAsQuotedArgument(rest);
+    // The quote check walks forward from here with an index rather than a slice: slicing the rest of
+    // the command per token made this pass quadratic, and it runs on the request path.
+    const quotedArgument = closesAsQuotedArgument(command, start + raw.length);
     if (!/[\/\\]/.test(raw) && /\.(?:pem|p12|pfx|key|keystore|jks)$/i.test(raw) && !quotedArgument)
       continue;
     if (/^~root(?:\/|$)/.test(raw)) return true;
@@ -324,8 +325,9 @@ export function hasSensitivePathToken(raw: string, root: string | null = null): 
  * regular expression this replaces nested an alternation inside a star, so a caller could hand the
  * guard a command it would never finish judging.
  */
-function closesAsQuotedArgument(rest: string): boolean {
-  const cursor = { at: 0 };
+function closesAsQuotedArgument(text: string, from: number): boolean {
+  const cursor = { at: from, end: text.length };
+  const rest = text;
   skipSpaces(rest, cursor);
   if (isWordChar(rest[cursor.at])) {
     skipWord(rest, cursor);

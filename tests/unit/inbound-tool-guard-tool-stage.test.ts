@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { judgeInboundToolCalls } from "../../src/lib/guardrails/inboundToolGuard/toolStage.ts";
+import {
+  collectToolCalls,
+  judgeInboundToolCalls,
+} from "../../src/lib/guardrails/inboundToolGuard/toolStage.ts";
+import { InboundToolGuard } from "../../src/lib/guardrails/inboundToolGuard/guardrail.ts";
 import {
   registerDefaultGuardrails,
   resetGuardrailsForTests,
@@ -396,4 +400,34 @@ test("a custom tool call that already ran is not refused", async () => {
     resetGuardrailsForTests();
     registerDefaultGuardrails();
   }
+});
+
+test("an unparsable argument reports the malformed rule, not a command verdict", async () => {
+  resetGuardrailsForTests();
+  registerDefaultGuardrails();
+  const guard = new InboundToolGuard();
+  // Both encodings refuse this row, so a status-only assertion cannot tell them apart; the rule id
+  // can. `{"path":` is nothing a lexical rule would refuse as text.
+  const result = await guard.onToolCall(
+    [{ protocol: "chat", name: "bash", encoding: "json", input: '{"path":' }],
+    { inboundGuardMode: "block", disabledGuardrails: [] }
+  );
+  // The collector has to keep a truncated argument `json`; labelling it `text` judges it as a
+  // command and the malformed rule can never fire on the only path that produces one.
+  const collected = collectToolCalls({
+    model: "m",
+    messages: [
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "c1", type: "function", function: { name: "bash", arguments: '{"path":' } },
+        ],
+      },
+    ],
+  });
+  assert.equal(collected[0]?.encoding, "json", "a truncated argument was relabelled");
+
+  const ids = (result as { meta?: { rules?: readonly string[] } })?.meta?.rules ?? [];
+  assert.ok(ids.includes("MALFORMED_TOOL_PAYLOAD"), `rules were ${JSON.stringify(ids)}`);
 });
