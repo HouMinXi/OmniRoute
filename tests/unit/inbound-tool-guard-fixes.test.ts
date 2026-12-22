@@ -512,3 +512,14 @@ test("a command past the lexical bound is refused instead of judged", async () =
   assert.ok(rules.includes("UNANALYSABLE_COMMAND" as never), JSON.stringify(rules));
   assert.ok(performance.now() - started < 250, "the bound did not stop the walk");
 });
+
+test("a quoted argument is only looked for inside a bounded window", async () => {
+  // Each token used to scan forward to the end of the line, so a long command with many tokens cost
+  // the square of its input: 60 KB took seconds. The window bounds each look, and a command whose
+  // argument does not close inside it is judged as code.
+  const long = "cat " + "x.key" + " ".repeat(40000) + "z.key" + " ".repeat(40000);
+  const started = performance.now();
+  evaluateCommandText(long);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 250, `judging an 80 KB command took ${elapsed.toFixed(0)} ms`);
+});

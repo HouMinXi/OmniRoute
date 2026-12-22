@@ -326,7 +326,10 @@ export function hasSensitivePathToken(raw: string, root: string | null = null): 
  * guard a command it would never finish judging.
  */
 function closesAsQuotedArgument(text: string, from: number): boolean {
-  const cursor = { at: from, end: text.length };
+  // A call argument that does not close within this window is not one: the caller is code, and the
+  // command is judged. Without the window every token scanned to the end of the line and the pass
+  // cost the square of its input.
+  const cursor = { at: from, end: Math.min(text.length, from + 512) };
   const rest = text;
   skipSpaces(rest, cursor);
   if (isWordChar(rest[cursor.at])) {
@@ -356,11 +359,16 @@ function skipSpaces(text: string, cursor: { at: number }): void {
  * quoted word (`'ok'`). Anything else ends the argument, so the closing `)` has to arrive as part of
  * one of those.
  */
-function closesQuoteChain(text: string, cursor: { at: number }, quote: string): boolean {
-  while (cursor.at < text.length) {
+function closesQuoteChain(
+  text: string,
+  cursor: { at: number; end?: number },
+  quote: string
+): boolean {
+  const limit = cursor.end ?? text.length;
+  while (cursor.at < limit) {
     if (text[cursor.at] === ")") return true;
     if (/[\s,]/.test(text[cursor.at])) {
-      while (cursor.at < text.length && /[\s,]/.test(text[cursor.at])) cursor.at++;
+      while (cursor.at < limit && /[\s,]/.test(text[cursor.at])) cursor.at++;
       continue;
     }
     if (text[cursor.at] !== quote && text[cursor.at] !== '"' && text[cursor.at] !== "'")
