@@ -4,9 +4,12 @@ title: "Inbound tool-call guardrail"
 
 # Inbound tool-call guardrail
 
-This change adds the policy evaluator and request-scoped mode and workspace hint.
-It does not wire the evaluator into live response forwarding or tool execution.
-Do not treat the feature as protection for an HTTP or WebSocket request.
+This change adds the policy evaluator, the request-scoped mode and workspace hint, and one production
+caller: the tool stage of a chat request judges the calls the client replays before dispatch, and a
+refused call with no result yet refuses the turn with a 400. A call whose result is already in the
+payload has run and is not judged. `neutralize` has no separate meaning here yet, the response-side
+rewrite is not connected, and a client that never puts the command in the body is outside what any
+lexical check can see.
 
 ## Configuration
 
