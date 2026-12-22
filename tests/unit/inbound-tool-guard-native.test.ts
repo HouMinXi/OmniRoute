@@ -5,9 +5,8 @@ import { createChatPipelineHarness } from "../integration/_chatPipelineHarness.t
 
 const harness = await createChatPipelineHarness("inbound-scope");
 const { BaseGuardrail, guardrailRegistry } = await import("../../src/lib/guardrails/index.ts");
-const { currentInboundScope, scopedInboundMode } = await import(
-  "../../src/lib/guardrails/inboundToolGuard/mode.ts"
-);
+const { currentInboundScope, scopedInboundMode } =
+  await import("../../src/lib/guardrails/inboundToolGuard/mode.ts");
 const flag = "INBOUND_TOOL_GUARD_MODE";
 const original = process.env[flag];
 const defaults = guardrailRegistry.list();
@@ -20,9 +19,13 @@ class Observe extends BaseGuardrail {
     process.env[flag] = "neutralize";
     await Promise.resolve();
     observed.push([
-      ctx.inboundGuardPipeline, ctx.inboundGuardMode, scopedInboundMode(),
-      scope?.snapshot.format, scope?.snapshot.workspaceRoot,
-      scope?.snapshot.rootSource, Boolean(scope?.policyAbort),
+      ctx.inboundGuardPipeline,
+      ctx.inboundGuardMode,
+      scopedInboundMode(),
+      scope?.snapshot.format,
+      scope?.snapshot.workspaceRoot,
+      scope?.snapshot.rootSource,
+      Boolean(scope?.policyAbort),
     ]);
     return { block: true, message: "reached scope observer" };
   }
@@ -50,8 +53,11 @@ async function dispatch(path: string, mode: string, headers: Record<string, stri
   guardrailRegistry.register(new Observe("scope-observer", { priority: 0 }));
   try {
     const body = {
-      model: "openai/gpt-4.1", stream: false, max_tokens: 24,
-      inboundGuardMode: "off", inboundGuardPipeline: "direct",
+      model: "openai/gpt-4.1",
+      stream: false,
+      max_tokens: 24,
+      inboundGuardMode: "off",
+      inboundGuardPipeline: "direct",
       ...(path === "responses" ? { input: [message] } : { messages: [message] }),
     };
     const request = harness.buildRequest({ url: `http://localhost/v1/${path}`, body, headers });
@@ -73,15 +79,25 @@ async function dispatch(path: string, mode: string, headers: Record<string, stri
 
 test("native chat seals original user workspace and mode before any pre-call hook", async () => {
   assert.deepEqual(await dispatch("chat/completions", "block"), [
-    "native", "block", "block", "chat", "/work/original", "payload", true,
+    "native",
+    "block",
+    "block",
+    "chat",
+    "/work/original",
+    "payload",
+    true,
   ]);
 });
 
 test("native responses and messages keep their own formats and header precedence", async () => {
-  for (const [path, format] of [["responses", "responses"], ["messages", "anthropic"]]) {
-    assert.deepEqual(await dispatch(path, "monitor", { "x-omniroute-workspace-root": "/work/request" }), [
-      "native", "monitor", "monitor", format, "/work/request", "header", false,
-    ]);
+  for (const [path, format] of [
+    ["responses", "responses"],
+    ["messages", "anthropic"],
+  ]) {
+    assert.deepEqual(
+      await dispatch(path, "monitor", { "x-omniroute-workspace-root": "/work/request" }),
+      ["native", "monitor", "monitor", format, "/work/request", "header", false]
+    );
   }
 });
 
@@ -106,7 +122,46 @@ test("the blocking observer does not outlive the dispatch that needed it", async
 test("native disabled and off requests remain off after a flag flip", async () => {
   const expected = ["direct", "off", "off", undefined, undefined, undefined, false];
   assert.deepEqual(await dispatch("chat/completions", "off"), expected);
-  assert.deepEqual(await dispatch("responses", "block", {
-    "x-omniroute-disabled-guardrails": "Inbound_Tool_Guard",
-  }), expected);
+  assert.deepEqual(
+    await dispatch("responses", "block", {
+      "x-omniroute-disabled-guardrails": "Inbound_Tool_Guard",
+    }),
+    expected
+  );
+});
+
+test("a request whose tool call is refused stops before any provider", async () => {
+  const savedFlag = process.env[flag];
+  process.env[flag] = "block";
+  try {
+    const body = {
+      model: "openai/gpt-4.1",
+      stream: false,
+      max_tokens: 24,
+      inboundGuardMode: "off",
+      inboundGuardPipeline: "direct",
+      messages: [
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "call-1",
+              type: "function",
+              function: { name: "bash", arguments: '{"command":"cat /etc/shadow"}' },
+            },
+          ],
+        },
+      ],
+    };
+    const request = harness.buildRequest({ url: "http://localhost/v1/chat/completions", body });
+    const response = await harness.handleChat(request);
+    // This is the only row that reaches the tool stage end to end: removing the call site in the
+    // handler turns it into a 200 and the suite stays green without it.
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /Tool call rejected by policy/);
+  } finally {
+    if (savedFlag === undefined) delete process.env[flag];
+    else process.env[flag] = savedFlag;
+  }
 });
