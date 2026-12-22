@@ -194,7 +194,8 @@ function inspectEnvOptions(elements: readonly string[], index: number, into: Set
 }
 
 const SOCKET_TOOLS = new Set(["nc", "ncat", "netcat", "socat"]);
-const EXEC_FLAGS = new Set(["-e", "-c", "--exec", "--sh-exec", "exec:", "-l"]);
+// `-l` listens; it does not hand the socket to a program, so it is not in this list.
+const EXEC_FLAGS = new Set(["-e", "-c", "--exec", "--sh-exec", "exec:"]);
 const INTERPRETERS = new Set([
   "sh",
   "bash",

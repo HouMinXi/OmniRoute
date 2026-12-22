@@ -1,40 +1,85 @@
 import type { GuardrailContext, GuardrailToolCall } from "@/lib/guardrails/base";
 import { guardrailRegistry } from "@/lib/guardrails/registry";
 
+function parseArguments(raw: unknown): { input: unknown; encoding: GuardrailToolCall["encoding"] } {
+  if (typeof raw !== "string") {
+    return { input: raw, encoding: raw === undefined ? "text" : "json" };
+  }
+  try {
+    return { input: JSON.parse(raw), encoding: "json" };
+  } catch {
+    return { input: raw, encoding: "text" };
+  }
+}
+
 /**
- * The tool calls a request carries, as the guard wants them: a name and the input it will run with.
- * A client echoes its own assistant turn back in `messages`, so the calls a provider returned are
- * judged here on the way in rather than after they have already run on the client's machine.
+ * The tool calls a request carries, in every shape a client sends them: OpenAI `tool_calls`, Anthropic
+ * `tool_use` content blocks, and the Responses `function_call` items. A client echoes its own turn
+ * back, so judging these on the way in covers what a provider returned without parsing the stream.
  */
 export function collectToolCalls(body: unknown): GuardrailToolCall[] {
   const calls: GuardrailToolCall[] = [];
+  const protocol = detectProtocol(body);
   const messages = (body as { messages?: unknown })?.messages;
-  if (!Array.isArray(messages)) return calls;
-  for (const message of messages) {
-    if (!message || typeof message !== "object") continue;
-    const list = (message as { tool_calls?: unknown }).tool_calls;
-    if (!Array.isArray(list)) continue;
-    for (const call of list) {
-      if (!call || typeof call !== "object") continue;
-      const name = (call as { function?: { name?: unknown } }).function?.name;
-      const raw = (call as { function?: { arguments?: unknown } }).function?.arguments;
-      if (typeof name !== "string" || name.length === 0) continue;
-      let input: unknown = raw;
-      let encoding: GuardrailToolCall["encoding"] = "text";
-      if (typeof raw === "string") {
-        try {
-          input = JSON.parse(raw);
-          encoding = "json";
-        } catch {
-          input = raw;
-        }
-      } else if (raw !== undefined) {
-        encoding = "json";
-      }
-      calls.push({ protocol: "chat", name, encoding, input });
-    }
+  for (const message of Array.isArray(messages) ? messages : []) {
+    collectMessageCalls(message, protocol, calls);
   }
+  collectItemCalls((body as { input?: unknown })?.input, protocol, calls);
   return calls;
+}
+
+/** One message's calls: the OpenAI field, and the Anthropic content block that carries the same. */
+function collectMessageCalls(
+  message: unknown,
+  protocol: GuardrailToolCall["protocol"],
+  into: GuardrailToolCall[]
+): void {
+  if (!message || typeof message !== "object") return;
+  const record = message as { tool_calls?: unknown; content?: unknown };
+  for (const call of Array.isArray(record.tool_calls) ? record.tool_calls : []) {
+    const fn = (call as { function?: { name?: unknown; arguments?: unknown } })?.function;
+    if (typeof fn?.name !== "string" || fn.name.length === 0) continue;
+    const { input, encoding } = parseArguments(fn.arguments);
+    into.push({ protocol, name: fn.name, encoding, input });
+  }
+  collectContentCalls(record.content, protocol, into);
+}
+
+/** Responses carries the call as a top-level item and replays it in `input`. */
+function collectItemCalls(
+  items: unknown,
+  protocol: GuardrailToolCall["protocol"],
+  into: GuardrailToolCall[]
+): void {
+  if (!Array.isArray(items)) return;
+  for (const item of items) {
+    const entry = item as { type?: unknown; name?: unknown; arguments?: unknown };
+    if (entry?.type !== "function_call" || typeof entry.name !== "string") continue;
+    const { input, encoding } = parseArguments(entry.arguments);
+    into.push({ protocol, name: entry.name, encoding, input });
+  }
+}
+
+/** Anthropic puts the call in the content array of an assistant turn. */
+function collectContentCalls(
+  content: unknown,
+  protocol: GuardrailToolCall["protocol"],
+  into: GuardrailToolCall[]
+): void {
+  if (!Array.isArray(content)) return;
+  for (const block of content) {
+    const item = block as { type?: unknown; name?: unknown; input?: unknown };
+    if (item?.type !== "tool_use" || typeof item.name !== "string") continue;
+    into.push({ protocol, name: item.name, encoding: "json", input: item.input });
+  }
+}
+
+/** Which protocol the body is written in, so a guard can judge a call the way that client sends it. */
+export function detectProtocol(body: unknown): GuardrailToolCall["protocol"] {
+  const record = body as { input?: unknown; system?: unknown; messages?: unknown };
+  if (Array.isArray(record?.input)) return "responses";
+  if (record?.system !== undefined) return "anthropic";
+  return "chat";
 }
 
 export interface ToolStageOutcome {
