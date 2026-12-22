@@ -117,7 +117,10 @@ function answersInMessage(message: unknown, position: number): Answer[] {
   if (!message || typeof message !== "object") return [];
   const record = message as { role?: unknown; tool_call_id?: unknown; content?: unknown };
   const out: Answer[] = [];
-  if (record.tool_call_id !== undefined) out.push({ id: String(record.tool_call_id), position });
+  // Only a tool message carries a result. An id echoed on a user turn is text, not an answer.
+  if (record.role === "tool" && record.tool_call_id !== undefined) {
+    out.push({ id: String(record.tool_call_id), position });
+  }
   for (const block of toArray(record.content)) {
     const item = block as { type?: unknown; tool_use_id?: unknown };
     if (item?.type === "tool_result" && item.tool_use_id !== undefined) {
@@ -165,7 +168,6 @@ export interface ToolStageOutcome {
   readonly blocked: boolean;
   readonly guardrail?: string;
   readonly message?: string;
-  readonly payload: unknown;
 }
 
 /**
@@ -177,13 +179,12 @@ export async function judgeInboundToolCalls(
   context: GuardrailContext
 ): Promise<ToolStageOutcome> {
   const calls = collectToolCalls(body);
-  if (calls.length === 0) return { blocked: false, payload: body };
+  if (calls.length === 0) return { blocked: false };
   const outcome = await guardrailRegistry.runToolCallHooks(calls, context);
-  if (!outcome.blocked) return { blocked: false, payload: body };
+  if (!outcome.blocked) return { blocked: false };
   return {
     blocked: true,
     guardrail: outcome.guardrail,
     message: outcome.message,
-    payload: body,
   };
 }

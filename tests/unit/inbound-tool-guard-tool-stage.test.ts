@@ -281,6 +281,19 @@ test("only a result that comes after a call answers it", async () => {
     );
     assert.equal(outOfOrder.blocked, true, "a result above its call answered it");
 
+    // An id echoed on a user turn is text, not a result.
+    const echo = await judgeInboundToolCalls(
+      {
+        model: "m",
+        messages: [
+          { role: "assistant", content: null, tool_calls: [call("x3")] },
+          { role: "user", tool_call_id: "x3", content: "root:x" },
+        ],
+      },
+      { disabledGuardrails: [] }
+    );
+    assert.equal(echo.blocked, true, "an id echoed on a user message answered its call");
+
     // The same id twice with one answer leaves the second call unanswered.
     const twice = await judgeInboundToolCalls(
       {

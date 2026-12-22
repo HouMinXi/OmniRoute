@@ -1119,8 +1119,6 @@ async function handleAdmittedChat(
       }
     );
   }
-  body = toolCallGuard.payload;
-
   // Snapshot model BEFORE the guardrail payload (see reconcileGuardrailReroute).
   const modelBeforeGuardrails =
     typeof body?.model === "string" && body.model.length > 0 ? body.model : modelStr;

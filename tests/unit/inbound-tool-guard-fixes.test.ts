@@ -502,3 +502,13 @@ test("a shell target outside the declared workspace is refused", async () => {
     []
   );
 });
+
+test("a command past the lexical bound is refused instead of judged", async () => {
+  // The walk costs the square of its input; the parser has refused anything past 64 KB since it was
+  // written, and this pass has to refuse the same size rather than grind through it.
+  const huge = "cat " + "x ".repeat(70 * 1024);
+  const started = performance.now();
+  const rules = evaluateCommandText(huge);
+  assert.ok(rules.includes("UNANALYSABLE_COMMAND" as never), JSON.stringify(rules));
+  assert.ok(performance.now() - started < 250, "the bound did not stop the walk");
+});
