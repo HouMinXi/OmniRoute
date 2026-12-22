@@ -205,6 +205,49 @@ test("a call that already has its result is not judged", async () => {
     };
     const refused = await judgeInboundToolCalls(pending, { disabledGuardrails: [] });
     assert.equal(refused.blocked, true, "an unanswered call was not judged");
+
+    // The other two shapes answer a call too, and each had no witness of its own.
+    const anthropic = await judgeInboundToolCalls(
+      {
+        model: "m",
+        system: "sys",
+        messages: [
+          {
+            role: "assistant",
+            content: [
+              { type: "tool_use", id: "a1", name: "bash", input: { command: "cat /etc/shadow" } },
+            ],
+          },
+          {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "a1", content: "root:x" }],
+          },
+        ],
+      },
+      { disabledGuardrails: [] }
+    );
+    assert.equal(anthropic.blocked, false, "an anthropic tool_result did not answer its call");
+
+    const responses = await judgeInboundToolCalls(
+      {
+        model: "m",
+        input: [
+          {
+            type: "function_call",
+            call_id: "r1",
+            name: "bash",
+            arguments: '{"command":"cat /etc/shadow"}',
+          },
+          { type: "function_call_output", call_id: "r1", output: "root:x" },
+        ],
+      },
+      { disabledGuardrails: [] }
+    );
+    assert.equal(
+      responses.blocked,
+      false,
+      "a responses function_call_output did not answer its call"
+    );
   } finally {
     if (previous === undefined) delete process.env.INBOUND_TOOL_GUARD_MODE;
     else process.env.INBOUND_TOOL_GUARD_MODE = previous;

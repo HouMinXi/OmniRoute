@@ -466,8 +466,14 @@ export async function evaluateCommandDeep(
  * Lexical command matching, never a shell interpreter and never an execution. A match is a
  * heuristic: indirect script execution and fetched commands can hide behavior these rules cannot see.
  */
+// The lexical pass walks the whole line once per token, so its cost grows with the square of the
+// input. A command past this size is refused rather than judged: the parser has the same bound, and a
+// client that sends a quarter megabyte of shell is not a client this check can speak for.
+const MAX_LEXICAL_COMMAND_CHARS = 64 * 1024;
+
 export function evaluateCommandText(command: string): readonly RuleId[] {
   if (typeof command !== "string" || command.length === 0) return [];
+  if (command.length > MAX_LEXICAL_COMMAND_CHARS) return ["UNANALYSABLE_COMMAND"];
   const direct = matchedCommandRules(command);
   if (direct.length > 0) return direct;
   const expanded = deobfuscate(command);
