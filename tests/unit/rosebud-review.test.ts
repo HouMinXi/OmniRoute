@@ -486,6 +486,40 @@ test("a pending Rosebud connection test publishes one guarded account outcome", 
     }
   }));
 
+test("a Rosebud test of an inactive account parks the connection as expired", async (context) =>
+  isolated(async () => {
+    const { createProviderConnection, getProviderConnectionById } =
+      await import("../../src/lib/db/providers.ts");
+    const { testSingleConnection } = await import("../../src/app/api/providers/[id]/test/route.ts");
+    const { rosebudRuntime } = await import("../../open-sse/services/rosebud/runtime.ts");
+    const { resetDbInstance } = await import("../../src/lib/db/core.ts");
+    try {
+      const active = await createProviderConnection({
+        provider: "rosebud",
+        isActive: true,
+        testStatus: "active",
+        authType: "none",
+        providerSpecificData: { rosebudProfile: "inactive" },
+      });
+      assert.ok(active);
+      const account = context.mock.method(rosebudRuntime, "account", async () => ({
+        status: "inactive",
+      }));
+      const result = await testSingleConnection(active.id);
+      assert.equal(result.valid, false);
+      assert.equal(result.diagnosis?.code, "expired");
+      assert.equal(account.mock.callCount(), 1);
+      const current = await getProviderConnectionById(active.id);
+      assert.equal(current?.testStatus, "expired");
+      assert.equal(current?.isActive, false);
+      assert.equal(current?.lastTested, result.testedAt);
+      assert.ok(current?.lastTested);
+      assert.deepEqual(current?.providerSpecificData.rosebudAccount, { status: "inactive" });
+    } finally {
+      resetDbInstance();
+    }
+  }));
+
 test("Rosebud model lists honor the chat and hidden-model projections", async () => {
   const { projectRosebudCatalog } = await import("../../src/lib/rosebud/provider.ts");
   const catalog = { provider: "rosebud", models: [{ id: "a" }, { id: "b" }] };
