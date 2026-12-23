@@ -505,4 +505,27 @@ test("a missing-model code in an actual upstream 401 does not fail the dispatche
   } finally {
     await updateProviderConnection(id, { isActive: false });
   }
+
+  // Positive control in the identical process and route wiring. A separate synthetic
+  // account starts with no health record and uses the existing refusal fixture.
+  const controlId = await createAccount("sk-fixture-model-scope-control");
+  let controlSends = 0;
+  globalThis.fetch = async (_url, init) => {
+    controlSends++;
+    assert.equal(
+      new Headers(init?.headers).get("Authorization"),
+      "Bearer sk-fixture-model-scope-control"
+    );
+    return refused();
+  };
+  try {
+    assert.deepEqual(await readKey(controlId), { stored: undefined, volatile: undefined });
+    assert.equal((await chat("synthetic authentication rejection control")).status, 401);
+    assert.ok(controlSends > 0);
+    const { stored, volatile } = await readKey(controlId);
+    assert.equal(stored?.failures, 1);
+    assert.equal(volatile?.failures, 1);
+  } finally {
+    await updateProviderConnection(controlId, { isActive: false });
+  }
 });
