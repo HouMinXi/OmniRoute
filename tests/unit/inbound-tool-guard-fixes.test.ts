@@ -555,3 +555,16 @@ test("a dense quoted chain is judged inside the size bound's time", async () => 
   const far = "open('x" + " ".repeat(200) + "client.key')";
   assert.ok(evaluateCommandText(far).includes("SHELL_SENSITIVE_TARGET" as never));
 });
+
+test("an argv array is bounded in total, not only per element", async () => {
+  // Elements just under the per-element cap added up to megabytes through a pass that costs the bytes
+  // it is handed: 9.4 MB took 4 s and was served.
+  const argv = Array.from({ length: 100 }, () => "x".repeat(94_000));
+  const started = performance.now();
+  const rules = await evaluateToolCall(
+    { protocol: "chat", name: "shell", encoding: "json", input: { argv } },
+    root
+  );
+  assert.ok(rules.includes("UNANALYSABLE_COMMAND" as never), JSON.stringify(rules));
+  assert.ok(performance.now() - started < 500, "the array was walked in full");
+});

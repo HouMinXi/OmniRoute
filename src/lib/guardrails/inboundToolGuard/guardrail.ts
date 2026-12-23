@@ -255,6 +255,12 @@ function inspectArgvTargets(elements: readonly string[], into: Set<RuleId>): voi
   // judgeTokens matches whole path segments and cannot see those. Split each element on the same
   // separators the command judge uses, so a real path token is caught while a quote that merely
   // sits next to code (`'ok'.key // '.note'`) is not read as one.
+  // Per element and in total: an array of at-bound elements would otherwise walk megabytes through a
+  // pass whose cost is linear in the bytes it is handed.
+  if (elements.reduce((sum, element) => sum + element.length, 0) > MAX_ARGV_ELEMENT_CHARS) {
+    into.add("UNANALYSABLE_COMMAND");
+    return;
+  }
   for (const element of elements) judgeArgvElement(element, into);
   // cp/mv are judged on their own arguments, never by joining the whole argv: `cp crontab -` copies
   // a file called crontab, and a joined line would read that argument as the crontab command.
@@ -412,17 +418,12 @@ export async function evaluateToolCall(
   return [...rules];
 }
 
-/**
- * The policy guardrail. It reads its inspection basis from the sealed request scope, so a flag flip
- * or a rewritten body cannot change what an in-flight request is checked against. Monitor records
- * findings without blocking; off is not registered into the pipeline at all.
- */
 // Long enough to identify a call, short enough that a client cannot write a log line with it.
 const MAX_LABEL_CHARS = 64;
 
 /**
  * How a refusal names the call it refused: the tool, and its id when the client gave one. Both are
- * client bytes, so control characters are replaced and the result is capped — a 200 KB call id must
+ * client bytes, so control characters are replaced and the result is capped: a 200 KB call id must
  * not become a 200 KB log line or forge one with a newline.
  */
 function callLabel(call: GuardrailToolCall): string {
@@ -433,6 +434,11 @@ function callLabel(call: GuardrailToolCall): string {
     : printable;
 }
 
+/**
+ * The policy guardrail. It reads its inspection basis from the sealed request scope, so a flag flip
+ * or a rewritten body cannot change what an in-flight request is checked against. Monitor records
+ * findings without blocking; off is not registered into the pipeline at all.
+ */
 export class InboundToolGuard extends BaseGuardrail {
   constructor() {
     // Ahead of the credential and PII maskers: tool arguments are judged on the bytes the client
