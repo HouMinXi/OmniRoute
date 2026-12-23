@@ -38,13 +38,17 @@ const SECRET_LABEL_WORDS = [
   ),
   "credential",
   "cookie",
+  "authorization",
+  "token",
 ];
 
 /** Terminal credential key words, shared so the regex and text-scanner lanes cannot drift. */
 export const SECRET_LABEL_KEYWORDS = SECRET_LABEL_WORDS.join("|");
 
 /** Label words whose trailing fragments must stay joined across streamed metadata values. */
-export const CREDENTIAL_LABEL_WORDS = [...SECRET_LABEL_WORDS, "authorization", "x-api-key"];
+export const CREDENTIAL_LABEL_WORDS = [
+  ...new Set([...SECRET_LABEL_WORDS, "authorization", "x-api-key"]),
+];
 
 const SECRET_LABEL =
   String.raw`(?<![A-Za-z0-9_-])[A-Za-z0-9_-]*` +

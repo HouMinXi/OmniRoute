@@ -16,6 +16,9 @@ import {
   unionCredentialSpans,
   MAX_SPANS,
   applyCredentialSpans,
+  isMimeTypeCode,
+  isBase64PayloadCode,
+  scanCodeRun,
   type CredentialSpan,
 } from "./credentialTextScanner.ts";
 
@@ -52,64 +55,88 @@ function jsonEscape(
   return { width: 1, value: ESCAPES[code] ?? "", valid: Object.hasOwn(ESCAPES, code) };
 }
 
+type JsonStringState = {
+  p: number;
+  segment: number;
+  valid: boolean;
+  pieces: string[];
+  batch: string[];
+  totalPieces: number;
+  allocated: number;
+};
+
+function flushJsonBatch(state: JsonStringState): void {
+  if (!state.batch.length) return;
+  state.pieces.push(state.batch.join(""));
+  state.batch = [];
+}
+
+function appendJsonSegment(
+  text: string,
+  start: number,
+  end: number,
+  state: JsonStringState,
+  budget: CredentialScanBudget,
+  overhead: number
+): void {
+  const length = end - start;
+  if (length <= 0) return;
+  budget.allocate(length + overhead);
+  state.allocated += length + overhead;
+  state.totalPieces += overhead;
+  state.batch.push(text.slice(start, end));
+}
+
+function appendJsonEscape(escape: { value: string }, state: JsonStringState): void {
+  // Keep the fragment count bounded: an escape-dense string is rejected, not buffered.
+  state.totalPieces += 1;
+  if (state.totalPieces > MAX_STRING_PIECES) throw new CredentialProtectionFailure();
+  state.batch.push(escape.value);
+  if (state.batch.length >= 512) flushJsonBatch(state);
+}
+
 function* jsonString(
   text: string,
   start: number,
   budget: CredentialScanBudget,
   capture = true
 ): Generator<void, JsonString, void> {
-  let p = start + 1;
-  let segment = p;
-  let valid = true;
-  const pieces: string[] = [];
+  const state: JsonStringState = {
+    p: start + 1,
+    segment: start + 1,
+    valid: true,
+    pieces: [],
+    batch: [],
+    totalPieces: 0,
+    allocated: 0,
+  };
   // Flush small batches instead of retaining one SlicedString per escape for the whole string:
   // millions of live slices dominate the heap before the final join.
-  let batch: string[] = [];
-  let totalPieces = 0;
-  let allocated = 0;
-  const flushBatch = () => {
-    if (batch.length) {
-      pieces.push(batch.join(""));
-      batch = [];
-    }
-  };
-  while (p < text.length && text[p] !== '"') {
+  while (state.p < text.length && text[state.p] !== '"') {
     if (budget.step()) yield;
-    if (text.charCodeAt(p) < 32) valid = false;
-    if (text[p] !== "\\") {
-      p++;
+    if (text.charCodeAt(state.p) < 32) state.valid = false;
+    if (text[state.p] !== "\\") {
+      state.p++;
       continue;
     }
-    const length = p - segment;
-    if (capture && length > 0) {
-      budget.allocate(length + 2);
-      allocated += length + 2;
-      totalPieces += 2;
-      batch.push(text.slice(segment, p));
-    }
-    const escape = jsonEscape(text, ++p);
-    if (capture) {
-      // Keep the fragment count bounded: an escape-dense string is rejected, not buffered.
-      totalPieces += 1;
-      if (totalPieces > MAX_STRING_PIECES) throw new CredentialProtectionFailure();
-      batch.push(escape.value);
-      if (batch.length >= 512) flushBatch();
-    }
-    valid = valid && escape.valid;
-    p += escape.width;
-    segment = p;
+    if (capture) appendJsonSegment(text, state.segment, state.p, state, budget, 2);
+    const escape = jsonEscape(text, ++state.p);
+    if (capture) appendJsonEscape(escape, state);
+    if (!escape.valid) state.valid = false;
+    state.p += escape.width;
+    state.segment = state.p;
   }
-  const length = p - segment;
-  if (capture && length > 0) {
-    budget.allocate(length + 1);
-    allocated += length + 1;
-    totalPieces += 1;
-    batch.push(text.slice(segment, p));
-  }
-  flushBatch();
-  const value = pieces.join("");
-  budget.release(allocated);
-  return { start: start + 1, end: p, value, closed: p < text.length, valid };
+  if (capture) appendJsonSegment(text, state.segment, state.p, state, budget, 1);
+  flushJsonBatch(state);
+  const value = state.pieces.join("");
+  budget.release(state.allocated);
+  return {
+    start: start + 1,
+    end: state.p,
+    value,
+    closed: state.p < text.length,
+    valid: state.valid,
+  };
 }
 
 function* rawSpans(
@@ -338,6 +365,21 @@ function rememberJsonType(frame: JsonFrame, value: string): void {
     MEDIA_TYPES.has(value) || value === "document" || value === "base64" ? value : "";
 }
 
+function* appendJsonValueEdits(
+  text: string,
+  token: JsonString,
+  spans: CredentialSpan[],
+  cursor: JsonCursor,
+  budget: CredentialScanBudget
+): Generator<void, void, void> {
+  yield* rawSpans(text, token, spans, budget);
+  for (const span of spans) {
+    if (cursor.edits.length >= MAX_SPANS) throw new CredentialProtectionFailure();
+    cursor.edits.push(span);
+    if (budget.step()) yield;
+  }
+}
+
 function* jsonStringValue(
   text: string,
   token: JsonString,
@@ -351,10 +393,38 @@ function* jsonStringValue(
   // A schema member named `secret` keeps its declared value out of the explicit-field rule, but
   // signature lanes still run: a credential pasted into any object of this shape is not exempt.
   const schemaSecret = frame.parentKey === "properties" && frame.key === "secret";
-  const explicit = !skip && !schemaSecret && (yield* isCredentialField(frame.key, budget));
   const invalid = !token.closed || !token.valid;
+  if (schemaSecret) return yield* finishJsonStringValue(text, token, frame, cursor, budget, skip);
+  const explicit = (!skip && (yield* isCredentialField(frame.key, budget))) || false;
   if (explicit && invalid) throw new CredentialProtectionFailure();
   if (invalid) return false;
+  yield* appendJsonStringValue(text, token, frame, cursor, budget, skip, explicit);
+  return true;
+}
+
+function* finishJsonStringValue(
+  text: string,
+  token: JsonString,
+  frame: JsonFrame,
+  cursor: JsonCursor,
+  budget: CredentialScanBudget,
+  skip: boolean
+): Generator<void, boolean, void> {
+  const invalid = !token.closed || !token.valid;
+  if (invalid) return false;
+  yield* appendJsonStringValue(text, token, frame, cursor, budget, skip, false);
+  return true;
+}
+
+function* appendJsonStringValue(
+  text: string,
+  token: JsonString,
+  frame: JsonFrame,
+  cursor: JsonCursor,
+  budget: CredentialScanBudget,
+  skip: boolean,
+  explicit: boolean
+): Generator<void, void, void> {
   rememberJsonType(frame, token.value);
   const spans = skip
     ? []
@@ -364,15 +434,66 @@ function* jsonStringValue(
         explicit,
         yield* isOpaqueBlobAsync(token.value, budget)
       );
-  yield* rawSpans(text, token, spans, budget);
-  for (const span of spans) {
-    if (cursor.edits.length >= MAX_SPANS) throw new CredentialProtectionFailure();
-    cursor.edits.push(span);
-    if (budget.step()) yield;
-  }
+  yield* appendJsonValueEdits(text, token, spans, cursor, budget);
   frame.state = "comma";
   frame.mayEnd = true;
-  return true;
+}
+
+function* pushJsonKeyEdits(
+  text: string,
+  token: JsonString,
+  spans: CredentialSpan[],
+  cursor: JsonCursor,
+  budget: CredentialScanBudget
+): Generator<void, void, void> {
+  // Map decoded offsets to raw bytes in place; the raw end already covers a whole escape.
+  yield* rawSpans(text, token, spans, budget);
+  for (const span of spans) {
+    if (span.start < 0 || span.end <= span.start || span.end > text.length) {
+      throw new CredentialProtectionFailure();
+    }
+    if (cursor.edits.length >= MAX_SPANS) throw new CredentialProtectionFailure();
+    cursor.edits.push({
+      start: span.start,
+      end: span.end,
+      type: span.type,
+      kind: "signature",
+    });
+  }
+}
+
+function recordJsonKey(frame: JsonFrame, outputKey: string, rewritten: boolean): void {
+  // A rewritten name must not collide with an earlier member, and an ordinary duplicate key
+  // must not overwrite a rewritten one: either way a record would be lost.
+  if (rewritten) {
+    if (frame.emitted.has(outputKey)) throw new CredentialProtectionFailure();
+    frame.rewritten.add(outputKey);
+  } else if (frame.rewritten.has(outputKey)) {
+    throw new CredentialProtectionFailure();
+  }
+  frame.emitted.add(outputKey);
+}
+
+function* handleJsonStringKey(
+  text: string,
+  token: JsonString,
+  frame: JsonFrame,
+  cursor: JsonCursor,
+  budget: CredentialScanBudget
+): Generator<void, void, void> {
+  if (cursor.discoverMedia) budget.slot();
+  const keySpans =
+    !cursor.discoverMedia && !frame.opaque && token.closed && token.valid
+      ? yield* findCredentialSpans(token.value, budget)
+      : [];
+  const outputKey = keySpans.length
+    ? yield* applyCredentialSpans(token.value, keySpans, budget)
+    : token.value;
+  recordJsonKey(frame, outputKey, keySpans.length > 0);
+  if (keySpans.length) yield* pushJsonKeyEdits(text, token, keySpans, cursor, budget);
+  frame.key = token.value;
+  frame.state = "colon";
+  frame.mayEnd = false;
 }
 
 function* jsonStringToken(
@@ -385,43 +506,10 @@ function* jsonStringToken(
   const capture = !cursor.discoverMedia || frame.state === "key" || frame.key === "type";
   const token = yield* jsonString(text, cursor.p, budget, capture);
   if (frame.state === "key") {
-    if (cursor.discoverMedia) budget.slot();
-    const keySpans =
-      !cursor.discoverMedia && !frame.opaque && token.closed && token.valid
-        ? yield* findCredentialSpans(token.value, budget)
-        : [];
-    const outputKey = keySpans.length
-      ? yield* applyCredentialSpans(token.value, keySpans, budget)
-      : token.value;
-    // A rewritten name must not collide with an earlier member, and an ordinary duplicate key
-    // must not overwrite a rewritten one: either way a record would be lost.
-    if (keySpans.length) {
-      if (frame.emitted.has(outputKey)) throw new CredentialProtectionFailure();
-      frame.rewritten.add(outputKey);
-    } else if (frame.rewritten.has(outputKey)) {
-      throw new CredentialProtectionFailure();
-    }
-    frame.emitted.add(outputKey);
-    if (keySpans.length) {
-      // Map decoded offsets to raw bytes in place; the raw end already covers a whole escape.
-      yield* rawSpans(text, token, keySpans, budget);
-      for (const span of keySpans) {
-        if (span.start < 0 || span.end <= span.start || span.end > text.length) {
-          throw new CredentialProtectionFailure();
-        }
-        if (cursor.edits.length >= MAX_SPANS) throw new CredentialProtectionFailure();
-        cursor.edits.push({
-          start: span.start,
-          end: span.end,
-          type: span.type,
-          kind: "signature",
-        });
-      }
-    }
-    frame.key = token.value;
-    frame.state = "colon";
-    frame.mayEnd = false;
-  } else if (!(yield* jsonStringValue(text, token, frame, cursor, budget))) return false;
+    yield* handleJsonStringKey(text, token, frame, cursor, budget);
+  } else if (!(yield* jsonStringValue(text, token, frame, cursor, budget))) {
+    return false;
+  }
   if (!token.closed || !token.valid) return false;
   cursor.p = token.end;
   return true;
@@ -570,61 +658,38 @@ function* jsonSpans(
   return union.length ? union : null;
 }
 
+function isWhitespaceCode(code: number): boolean {
+  return code <= 32;
+}
+
 function* isAllImageValue(
   text: string,
   budget: CredentialScanBudget
 ): Generator<void, boolean, void> {
   const prefix = "data:image/";
-  let start = 0;
-  while (start < text.length && text.charCodeAt(start) <= 32) {
-    start++;
-    if ((start & 0x3fff) === 0 && budget.step(16384)) yield;
-  }
+  const start = yield* scanCodeRun(text, 0, text.length, isWhitespaceCode, budget);
   if (!text.startsWith(prefix, start)) return false;
-  const mimeStart = start + prefix.length;
   const marker = ";base64,";
-  let cursor = mimeStart;
-  while (cursor < text.length && text[cursor] !== ";") {
-    const code = text.charCodeAt(cursor);
-    const mime =
-      (code >= 48 && code <= 57) ||
-      (code >= 65 && code <= 90) ||
-      (code >= 97 && code <= 122) ||
-      code === 46 ||
-      code === 43 ||
-      code === 45;
-    if (!mime) return false;
-    cursor++;
-    if ((cursor & 0x3fff) === 0 && budget.step(16384)) yield;
-  }
-  if (!text.startsWith(marker, cursor)) return false;
-  cursor += marker.length;
-  if (cursor >= text.length) return false;
-  let sawPayload = false;
-  for (; cursor < text.length; cursor++) {
-    const code = text.charCodeAt(cursor);
-    const payload =
-      (code >= 48 && code <= 57) ||
-      (code >= 65 && code <= 90) ||
-      (code >= 97 && code <= 122) ||
-      code === 43 ||
-      code === 47 ||
-      code === 61 ||
-      code === 95 ||
-      code === 45;
-    if (payload) {
-      sawPayload = true;
-      if ((cursor & 0x3fff) === 0 && budget.step(16384)) yield;
-      continue;
-    }
-    if (code > 32) return false;
-    for (let rest = cursor; rest < text.length; rest++) {
-      if (text.charCodeAt(rest) > 32) return false;
-      if ((rest & 0x3fff) === 0 && budget.step(16384)) yield;
-    }
-    return sawPayload;
-  }
-  return sawPayload;
+  const mimeEnd = yield* scanCodeRun(
+    text,
+    start + prefix.length,
+    text.length,
+    isMimeTypeCode,
+    budget
+  );
+  if (!text.startsWith(marker, mimeEnd)) return false;
+  const payloadStart = mimeEnd + marker.length;
+  if (payloadStart >= text.length) return false;
+  const payloadEnd = yield* scanCodeRun(
+    text,
+    payloadStart,
+    text.length,
+    isBase64PayloadCode,
+    budget
+  );
+  if (payloadEnd === payloadStart) return false;
+  const tailEnd = yield* scanCodeRun(text, payloadEnd, text.length, isWhitespaceCode, budget);
+  return tailEnd === text.length;
 }
 
 function* textualValue(
@@ -717,6 +782,24 @@ function* fencedJson(
   return yield* jsonSpans(text, budget);
 }
 
+function* applyFenceContent(
+  text: string,
+  lineStart: number,
+  fenceStart: number,
+  cursor: number,
+  pieces: string[],
+  fields: CredentialSpan[] | null,
+  budget: CredentialScanBudget,
+  counts: CredentialDetections,
+  opaque: boolean
+): Generator<void, number, void> {
+  if (!fields) return cursor;
+  const content = text.slice(fenceStart, lineStart);
+  pieces.push(yield* protectText(text.slice(cursor, fenceStart), budget, counts, false, opaque));
+  pieces.push(yield* applyDetectedSpans(content, fields, budget, counts));
+  return lineStart;
+}
+
 function* fencedText(
   text: string,
   budget: CredentialScanBudget,
@@ -741,13 +824,17 @@ function* fencedText(
     } else if (closesFence(opening, marker)) {
       const content = text.slice(fenceStart, lineStart);
       const fields = yield* fencedJson(content, opening, budget);
-      if (fields) {
-        pieces.push(
-          yield* protectText(text.slice(cursor, fenceStart), budget, counts, false, opaque)
-        );
-        pieces.push(yield* applyDetectedSpans(content, fields, budget, counts));
-        cursor = lineStart;
-      }
+      cursor = yield* applyFenceContent(
+        text,
+        lineStart,
+        fenceStart,
+        cursor,
+        pieces,
+        fields,
+        budget,
+        counts,
+        opaque
+      );
       fenceStart = -1;
       opening = null;
     }
@@ -797,7 +884,15 @@ const RESPONSE_KEYS = new Set([
   "last_error",
 ]);
 const DATA_KEYS = new Set(["arguments", "args", "input", "output", "result", "response"]);
-const CONTENT_KEYS = new Set(["content", "parts", "text", "input_text", "output_text", "thinking"]);
+const CONTENT_KEYS = new Set([
+  "content",
+  "parts",
+  "text",
+  "input_text",
+  "output_text",
+  "thinking",
+  "summary",
+]);
 const STRUCTURAL_KEYS = new Set([...REQUEST_KEYS, ...RESPONSE_KEYS, ...DATA_KEYS, ...CONTENT_KEYS]);
 const MEDIA_TYPES = new Set([
   "image",
@@ -919,6 +1014,23 @@ function put(target: object, key: string, value: unknown): void {
   });
 }
 
+function* copyFrameBefore(
+  frame: Frame,
+  key: string,
+  budget: CredentialScanBudget
+): Generator<void, void, void> {
+  frame.copy = Array.isArray(frame.source)
+    ? new Array(frame.source.length)
+    : Object.create(Object.getPrototypeOf(frame.source));
+  const copy = frame.copy;
+  if (!copy) throw new CredentialProtectionFailure();
+  for (const previous of ownKeys(frame.source, budget)) {
+    if (previous === key) break;
+    put(copy, previous, dataProperty(frame.source, previous));
+    if (budget.step(4)) yield;
+  }
+}
+
 function* store(
   frame: Frame,
   value: unknown,
@@ -928,18 +1040,8 @@ function* store(
   if (key === null) throw new CredentialProtectionFailure();
   const outputKey = frame.outputKey;
   if (outputKey === null) throw new CredentialProtectionFailure();
-  if ((!Object.is(value, dataProperty(frame.source, key)) || outputKey !== key) && !frame.copy) {
-    frame.copy = Array.isArray(frame.source)
-      ? new Array(frame.source.length)
-      : Object.create(Object.getPrototypeOf(frame.source));
-    const copy = frame.copy;
-    if (!copy) throw new CredentialProtectionFailure();
-    for (const previous of ownKeys(frame.source, budget)) {
-      if (previous === key) break;
-      put(copy, previous, dataProperty(frame.source, previous));
-      if (budget.step(4)) yield;
-    }
-  }
+  const changed = !Object.is(value, dataProperty(frame.source, key)) || outputKey !== key;
+  if (changed && !frame.copy) yield* copyFrameBefore(frame, key, budget);
   if (frame.copy) put(frame.copy, outputKey, value);
 }
 

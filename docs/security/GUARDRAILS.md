@@ -951,11 +951,11 @@ to the upstream provider or back to the client.
 - A value behind a label is masked even when it has no provider prefix:
   `DB_PASSWORD=…`, `AWS_SECRET_ACCESS_KEY=…`, `client_secret: …`, `?api_key=…`
   (labels: `password`, `passwd`, `secret`, `secret_key`, `secret_access_key`,
-  `api_key`, `access_token`, `refresh_token`, `auth_token`, with any prefix such
-  as `DB_`). The label and separator stay and the value becomes
-  `[REDACTED:secret]`. The value needs 12 or more characters, so prose such as
-  `password: required` stays readable; a value that starts with `$` or `%` (a
-  variable reference) is left alone.
+  `api_key`, `access_token`, `refresh_token`, `auth_token`, `authorization`,
+  `token`, with any prefix such as `DB_`). The label and separator stay and the
+  value becomes `[REDACTED:secret]`. The value needs 12 or more characters, so
+  prose such as `password: required` stays readable; a value that starts with
+  `$` or `%` (a variable reference) is left alone.
 - The guardrail rewrites (`modifiedPayload` / `modifiedResponse`) and annotates
   (`meta.credentialsRedacted`, `meta.count`). A payload nested deeper than 64 levels cannot be
   checked by this guardrail, so it is refused rather than forwarded unmasked. With the
