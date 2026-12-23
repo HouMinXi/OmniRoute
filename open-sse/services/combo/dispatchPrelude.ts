@@ -519,7 +519,6 @@ function handlePinnedDispatchFailure(
   );
   return null;
 }
-
 /**
  * Dispatch to the honored pin and decide whether its response is served. Returns the response to
  * serve (including a 499 when the client went away), or null to fall through to the combo strategy.

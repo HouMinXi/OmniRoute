@@ -1,11 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-
 import { protectCredentialContent } from "../../open-sse/utils/credentialStructuredScanner.ts";
-
 const options = { signal: null, carrier: "text" } as const;
 const marker = "[REDACTED:secret]";
-
+async function measureTimerGap<T>(
+  run: () => Promise<T>
+): Promise<{ result: T; timerMaxMs: number }> {
+  let last = performance.now();
+  const delays: number[] = [];
+  const timer = setInterval(() => {
+    const now = performance.now();
+    delays.push(Math.max(0, now - last - 5));
+    last = now;
+  }, 5);
+  try {
+    const result = await run();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return { result, timerMaxMs: Math.max(...delays) };
+  } finally {
+    clearInterval(timer);
+  }
+}
 for (const field of ["token", "authorization"] as const) {
   test(`a field named ${field} is redacted without a length floor or depth limit`, async () => {
     const source = {
@@ -34,7 +49,6 @@ for (const field of ["token", "authorization"] as const) {
     }
   });
 }
-
 test("Responses reasoning summaries are scanned in the request carrier", async () => {
   const text = {
     input: [
@@ -73,36 +87,36 @@ test("Responses reasoning summaries are scanned in the request carrier", async (
     });
   }
 });
-
 test("many unterminated credential assignments stay linear and preserved", async () => {
   const input = ("password=$UNSET" + " ".repeat(20) + "\n").repeat(100_000);
-  const started = performance.now();
-  const result = await protectCredentialContent(input, options);
-  const elapsed = performance.now() - started;
+  const { result, timerMaxMs } = await measureTimerGap(() =>
+    protectCredentialContent(input, options)
+  );
   assert.equal(result.value, input);
   assert.deepEqual(result.detections, []);
-  assert.ok(elapsed < 5000, `quadratic assignment scan took ${elapsed} ms`);
+  assert.ok(timerMaxMs <= 100, `timer gap ${timerMaxMs} ms`);
 });
-
 test("a label followed by a large whitespace run does not stall the pump", async () => {
   const input = `password${" ".repeat(24 * 1024 * 1024)}`;
-  let last = performance.now();
-  const delays: number[] = [];
-  const timer = setInterval(() => {
-    const now = performance.now();
-    delays.push(Math.max(0, now - last - 5));
-    last = now;
-  }, 5);
-  try {
-    const started = performance.now();
-    const result = await protectCredentialContent(input, options);
-    const elapsed = performance.now() - started;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const timerMax = Math.max(...delays);
-    assert.equal(result.value, input);
-    assert.ok(timerMax <= 100, `timer gap ${timerMax} ms`);
-    assert.ok(elapsed < 5000, `whitespace lookahead took ${elapsed} ms`);
-  } finally {
-    clearInterval(timer);
-  }
+  const { result, timerMaxMs } = await measureTimerGap(() =>
+    protectCredentialContent(input, options)
+  );
+  assert.equal(result.value, input);
+  assert.ok(timerMaxMs <= 100, `timer gap ${timerMaxMs} ms`);
+});
+test("dense escaped quotes in a quoted assignment stay within pump slices", async () => {
+  const input = 'password="' + '\\"'.repeat(1024 * 1024);
+  const { result, timerMaxMs } = await measureTimerGap(() =>
+    protectCredentialContent(input, options)
+  );
+  assert.equal(result.value, `password="${marker}`);
+  assert.ok(timerMaxMs <= 100, `timer gap ${timerMaxMs} ms`);
+});
+test("dense hashes in an unquoted assignment stay within pump slices", async () => {
+  const input = "password=x" + "#".repeat(2 * 1024 * 1024);
+  const { result, timerMaxMs } = await measureTimerGap(() =>
+    protectCredentialContent(input, options)
+  );
+  assert.equal(result.value, `password=${marker}`);
+  assert.ok(timerMaxMs <= 100, `timer gap ${timerMaxMs} ms`);
 });

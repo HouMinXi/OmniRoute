@@ -45,7 +45,6 @@ export function isMimeTypeCode(code: number): boolean {
     code === 45
   );
 }
-
 export function isBase64PayloadCode(code: number): boolean {
   return (
     (code >= 48 && code <= 57) ||
@@ -58,7 +57,6 @@ export function isBase64PayloadCode(code: number): boolean {
     code === 45
   );
 }
-
 export function* scanCodeRun(
   text: string,
   start: number,
@@ -67,13 +65,16 @@ export function* scanCodeRun(
   budget: CredentialScanBudget
 ): Generator<void, number, void> {
   let p = start;
-  while (p < end && accept(text.charCodeAt(p))) {
-    p++;
-    if ((p & 0x3fff) === 0 && budget.step(16384)) yield;
+  while (p < end) {
+    const chunkStart = p;
+    const next = Math.min(p + 16384, end);
+    while (p < next && accept(text.charCodeAt(p))) p++;
+    const scanned = p - chunkStart;
+    if (scanned > 0 && budget.step(scanned)) yield;
+    if (p < next) break;
   }
   return p;
 }
-
 /**
  * Inline image data URLs are transport bytes: the legacy masker never rewrites inside them
  * (#13462). Their spans are filtered out after detection; a value that is exactly one data URL
@@ -91,6 +92,7 @@ function* imageDataUrlRegions(
   const marker = ";base64,";
   let index = 0;
   while ((index = text.indexOf(header, index)) !== -1) {
+    if (budget.step(header.length)) yield;
     const mimeEnd = yield* scanCodeRun(
       text,
       index + header.length,
@@ -363,13 +365,16 @@ function* findCodeChar(
     const chunkStart = p;
     const next = Math.min(p + 16384, end);
     for (; p < next; p++) {
-      if (text.charCodeAt(p) === code) return p;
+      if (text.charCodeAt(p) === code) {
+        const found = p;
+        if (budget.step(found - chunkStart + 1)) yield;
+        return found;
+      }
     }
     if (budget.step(next - chunkStart)) yield;
   }
   return -1;
 }
-
 function* quotedAssignmentBounds(
   text: string,
   start: number,
@@ -386,14 +391,12 @@ function* quotedAssignmentBounds(
       p = closing + 1;
       continue;
     }
-    // The closing quote stays outside the value span.
     return { valueStart: start, valueEnd: closing };
   }
   // An unterminated quote still has a delimited-enough value: redact to the end of the line
   // instead of rejecting the whole chat request, and keep whatever follows a closed value.
   return { valueStart: start, valueEnd: end };
 }
-
 function* escapedQuote(
   text: string,
   start: number,
@@ -404,11 +407,17 @@ function* escapedQuote(
   if (previous < start || text.charCodeAt(previous) !== 92) return false;
   let escaped = false;
   let count = 0;
+  let charged = 0;
   for (; previous >= start && text.charCodeAt(previous) === 92; previous--) {
     escaped = !escaped;
     count++;
-    if ((count & 0x3fff) === 0 && budget.step(16384)) yield;
+    if ((count & 0x3fff) === 0) {
+      charged += 16384;
+      if (budget.step(16384)) yield;
+    }
   }
+  const remainder = count - charged;
+  if (remainder > 0 && budget.step(remainder)) yield;
   return escaped;
 }
 
@@ -476,7 +485,6 @@ function* lineEnd(
   }
   return text.length;
 }
-
 export function* applyCredentialSpans(
   text: string,
   spans: readonly CredentialSpan[],
@@ -538,7 +546,6 @@ for (const pattern of CREDENTIAL_PATTERNS) {
 }
 const byInitialCode: Array<CatalogEntry[] | undefined> = new Array(128);
 for (const [first, list] of byInitial) byInitialCode[first.charCodeAt(0)] = list;
-
 function isLabelChar(code: number): boolean {
   return (
     (code >= 48 && code <= 57) ||
@@ -548,7 +555,6 @@ function isLabelChar(code: number): boolean {
     code === 95
   );
 }
-
 function labelStart(text: string, p: number, code: number): boolean {
   return isLabelChar(code) && (p === 0 || !isLabelChar(text.charCodeAt(p - 1)));
 }
@@ -612,7 +618,6 @@ function asciiAlphabetTable(alphabet: string): Uint8Array {
   }
   return table;
 }
-
 function* consume(
   text: string,
   start: number,
@@ -622,10 +627,16 @@ function* consume(
   const table = asciiAlphabetTable(alphabet);
   let end = start;
   while (end < text.length) {
-    const code = text.charCodeAt(end);
-    if (!(code < 128 ? table[code] : inAlphabet(text[end], alphabet))) break;
-    end++;
-    if ((end & 0x3fff) === 0 && budget.step(16384)) yield;
+    const chunkStart = end;
+    const next = Math.min(end + 16384, text.length);
+    while (end < next) {
+      const code = text.charCodeAt(end);
+      if (!(code < 128 ? table[code] : inAlphabet(text[end], alphabet))) break;
+      end++;
+    }
+    const scanned = end - chunkStart;
+    if (scanned > 0 && budget.step(scanned)) yield;
+    if (end < next) break;
   }
   return end;
 }
@@ -644,7 +655,6 @@ function* trimJwtTail(
   }
   return p;
 }
-
 function* jwtEnd(
   text: string,
   start: number,
@@ -879,7 +889,6 @@ function patternsAtCode(code: number): CatalogEntry[] | undefined {
   const folded = code >= 65 && code <= 90 ? code + 32 : code;
   return folded < 128 ? byInitialCode[folded] : undefined;
 }
-
 function startsAsciiFoldAt(text: string, p: number, prefix: string): boolean {
   if (p + prefix.length > text.length) return false;
   for (let index = 0; index < prefix.length; index++) {
@@ -891,7 +900,6 @@ function startsAsciiFoldAt(text: string, p: number, prefix: string): boolean {
   }
   return true;
 }
-
 function prefixMatchesAt(text: string, p: number, pattern: CatalogEntry): boolean {
   const { kind, prefixes } = pattern.scan;
   for (const prefix of prefixes) {
@@ -903,14 +911,10 @@ function prefixMatchesAt(text: string, p: number, pattern: CatalogEntry): boolea
   }
   return false;
 }
-
 function isAsciiWhitespaceCode(code: number): boolean {
   return code === 32 || (code >= 9 && code <= 13);
 }
-
 function plausibleLabelStart(text: string, p: number): boolean {
-  // The whole cheap lookahead is bounded; anything past it falls through to the budgeted
-  // label scan instead of doing an uninterruptible walk across a large word or whitespace run.
   const limit = Math.min(text.length, p + 129);
   let cursor = p;
   while (cursor < limit && isLabelChar(text.charCodeAt(cursor))) cursor++;
@@ -926,18 +930,14 @@ function plausibleLabelStart(text: string, p: number): boolean {
       cursor++;
       continue;
     }
-    // A non-ASCII separator may be Unicode whitespace to the original regex; leave it to the
-    // full label path rather than rejecting it here.
     if (code >= 128) return true;
     return code === 58 || code === 61;
   }
   return cursor === limit;
 }
-
 function labelCandidateAt(text: string, p: number, code: number): boolean {
   return labelStart(text, p, code) && plausibleLabelStart(text, p);
 }
-
 function* collectSignatureBlock(
   text: string,
   start: number,
@@ -962,7 +962,6 @@ function* collectSignatureBlock(
     }
   }
 }
-
 function* collectSignatureLanes(
   text: string,
   budget: CredentialScanBudget,

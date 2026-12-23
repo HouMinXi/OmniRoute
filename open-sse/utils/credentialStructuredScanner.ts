@@ -64,13 +64,11 @@ type JsonStringState = {
   totalPieces: number;
   allocated: number;
 };
-
 function flushJsonBatch(state: JsonStringState): void {
   if (!state.batch.length) return;
   state.pieces.push(state.batch.join(""));
   state.batch = [];
 }
-
 function appendJsonSegment(
   text: string,
   start: number,
@@ -86,15 +84,12 @@ function appendJsonSegment(
   state.totalPieces += overhead;
   state.batch.push(text.slice(start, end));
 }
-
 function appendJsonEscape(escape: { value: string }, state: JsonStringState): void {
-  // Keep the fragment count bounded: an escape-dense string is rejected, not buffered.
   state.totalPieces += 1;
   if (state.totalPieces > MAX_STRING_PIECES) throw new CredentialProtectionFailure();
   state.batch.push(escape.value);
   if (state.batch.length >= 512) flushJsonBatch(state);
 }
-
 function* jsonString(
   text: string,
   start: number,
@@ -379,7 +374,6 @@ function* appendJsonValueEdits(
     if (budget.step()) yield;
   }
 }
-
 function* jsonStringValue(
   text: string,
   token: JsonString,
@@ -401,7 +395,6 @@ function* jsonStringValue(
   yield* appendJsonStringValue(text, token, frame, cursor, budget, skip, explicit);
   return true;
 }
-
 function* finishJsonStringValue(
   text: string,
   token: JsonString,
@@ -415,7 +408,6 @@ function* finishJsonStringValue(
   yield* appendJsonStringValue(text, token, frame, cursor, budget, skip, false);
   return true;
 }
-
 function* appendJsonStringValue(
   text: string,
   token: JsonString,
@@ -438,7 +430,6 @@ function* appendJsonStringValue(
   frame.state = "comma";
   frame.mayEnd = true;
 }
-
 function* pushJsonKeyEdits(
   text: string,
   token: JsonString,
@@ -446,7 +437,6 @@ function* pushJsonKeyEdits(
   cursor: JsonCursor,
   budget: CredentialScanBudget
 ): Generator<void, void, void> {
-  // Map decoded offsets to raw bytes in place; the raw end already covers a whole escape.
   yield* rawSpans(text, token, spans, budget);
   for (const span of spans) {
     if (span.start < 0 || span.end <= span.start || span.end > text.length) {
@@ -461,10 +451,7 @@ function* pushJsonKeyEdits(
     });
   }
 }
-
 function recordJsonKey(frame: JsonFrame, outputKey: string, rewritten: boolean): void {
-  // A rewritten name must not collide with an earlier member, and an ordinary duplicate key
-  // must not overwrite a rewritten one: either way a record would be lost.
   if (rewritten) {
     if (frame.emitted.has(outputKey)) throw new CredentialProtectionFailure();
     frame.rewritten.add(outputKey);
@@ -473,7 +460,6 @@ function recordJsonKey(frame: JsonFrame, outputKey: string, rewritten: boolean):
   }
   frame.emitted.add(outputKey);
 }
-
 function* handleJsonStringKey(
   text: string,
   token: JsonString,
@@ -661,7 +647,6 @@ function* jsonSpans(
 function isWhitespaceCode(code: number): boolean {
   return code <= 32;
 }
-
 function* isAllImageValue(
   text: string,
   budget: CredentialScanBudget
@@ -799,7 +784,6 @@ function* applyFenceContent(
   pieces.push(yield* applyDetectedSpans(content, fields, budget, counts));
   return lineStart;
 }
-
 function* fencedText(
   text: string,
   budget: CredentialScanBudget,
@@ -1030,7 +1014,6 @@ function* copyFrameBefore(
     if (budget.step(4)) yield;
   }
 }
-
 function* store(
   frame: Frame,
   value: unknown,
