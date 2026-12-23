@@ -1,4 +1,4 @@
-import { inspectItems } from "./adapters/index.ts";
+import { inspectItems, type ItemFacts } from "./adapters/index.ts";
 import { validateToolPairs } from "./toolPairs.ts";
 import type { ShallowGroup } from "./shallow.ts";
 import type { HistoryProtocol } from "./types.ts";
@@ -45,6 +45,21 @@ interface ReferenceResolution {
   edges: ReferenceEdge[];
 }
 
+function collectReferenceTargets(facts: readonly ItemFacts[]): {
+  targetCounts: Map<string, number>;
+  targetItemIndex: Map<string, number>;
+} {
+  const targetCounts = new Map<string, number>();
+  const targetItemIndex = new Map<string, number>();
+  for (let index = 0; index < facts.length; index += 1) {
+    for (const id of facts[index].ownItemIds) {
+      targetCounts.set(id, (targetCounts.get(id) ?? 0) + 1);
+      targetItemIndex.set(id, index);
+    }
+  }
+  return { targetCounts, targetItemIndex };
+}
+
 function resolveReferences(
   items: readonly unknown[],
   protocol: HistoryProtocol,
@@ -65,14 +80,7 @@ function resolveReferences(
   }
 
   const facts = inspectItems(items, protocol);
-  const targetCounts = new Map<string, number>();
-  const targetItemIndex = new Map<string, number>();
-  for (let index = 0; index < facts.length; index += 1) {
-    for (const id of facts[index].ownItemIds) {
-      targetCounts.set(id, (targetCounts.get(id) ?? 0) + 1);
-      targetItemIndex.set(id, index);
-    }
-  }
+  const { targetCounts, targetItemIndex } = collectReferenceTargets(facts);
 
   const seenRefIds = new Set<string>();
   const edges: ReferenceEdge[] = [];

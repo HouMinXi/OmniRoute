@@ -4,6 +4,36 @@ import { computeReferenceClosurePins } from "./referenceClosure.ts";
 import type { ShallowGroup } from "./shallow.ts";
 import { PIN_REASONS, type HistoryPinReason, type PinEntry } from "./types.ts";
 
+interface PinGroupFlags {
+  isSystem: boolean;
+  isSpecialFirst: boolean;
+  hasConfigUpdate: boolean;
+  hasAdditionalTools: boolean;
+  isStandaloneReasoning: boolean;
+}
+
+function baseReasonsForGroup(group: PinGroupFlags): Set<HistoryPinReason> {
+  const reasons = new Set<HistoryPinReason>();
+  if (group.isSystem) reasons.add("system");
+  if (group.isSpecialFirst) reasons.add("specialFirst");
+  if (group.hasConfigUpdate) reasons.add("configuration_update");
+  if (group.hasAdditionalTools) reasons.add("additional_tools");
+  if (group.isStandaloneReasoning) reasons.add("reasoning");
+  return reasons;
+}
+
+function addReferencePins(
+  pinMap: Map<number, Set<HistoryPinReason>>,
+  groupIndexes: ReadonlySet<number>,
+  reason: HistoryPinReason
+): void {
+  for (const groupIndex of groupIndexes) {
+    const reasons = pinMap.get(groupIndex);
+    if (reasons) reasons.add(reason);
+    else pinMap.set(groupIndex, new Set([reason]));
+  }
+}
+
 export function computeGroupPinReasons(
   groups: readonly ShallowGroup[],
   referenceEdges: readonly ReferenceEdge[]
@@ -11,32 +41,20 @@ export function computeGroupPinReasons(
   const pinMap = new Map<number, Set<HistoryPinReason>>();
   let latestUser: number | null = null;
   for (const group of groups) {
-    const reasons = new Set<HistoryPinReason>();
-    if (group.isSystem) reasons.add("system");
-    if (group.isSpecialFirst) reasons.add("specialFirst");
-    if (group.hasConfigUpdate) reasons.add("configuration_update");
-    if (group.hasAdditionalTools) reasons.add("additional_tools");
-    if (group.isStandaloneReasoning) reasons.add("reasoning");
+    pinMap.set(group.index, baseReasonsForGroup(group));
     if (group.isRealUser) latestUser = group.index;
-    pinMap.set(group.index, reasons);
   }
-  if (latestUser !== null) (pinMap.get(latestUser) as Set<HistoryPinReason>).add("latestUser");
+  if (latestUser !== null) pinMap.get(latestUser)?.add("latestUser");
   if (groups.length > 0) {
-    (pinMap.get(groups[groups.length - 1].index) as Set<HistoryPinReason>).add("lastGroup");
+    pinMap.get(groups[groups.length - 1].index)?.add("lastGroup");
   }
 
   const pairs = referenceEdges.map(
     (edge) => [edge.sourceGroup, edge.targetGroup] as [number, number]
   );
   const { sourcePins, targetPins } = computeReferenceClosurePins(pairs);
-  for (const groupIndex of sourcePins) {
-    if (!pinMap.has(groupIndex)) pinMap.set(groupIndex, new Set());
-    (pinMap.get(groupIndex) as Set<HistoryPinReason>).add("referenceSource");
-  }
-  for (const groupIndex of targetPins) {
-    if (!pinMap.has(groupIndex)) pinMap.set(groupIndex, new Set());
-    (pinMap.get(groupIndex) as Set<HistoryPinReason>).add("reference");
-  }
+  addReferencePins(pinMap, sourcePins, "referenceSource");
+  addReferencePins(pinMap, targetPins, "reference");
   return pinMap;
 }
 

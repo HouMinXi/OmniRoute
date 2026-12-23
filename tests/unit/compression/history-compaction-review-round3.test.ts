@@ -285,6 +285,25 @@ describe("round 3 review gaps: reasoning block closure and Chat item keys indepe
       assert.equal(plan.wouldUnsatisfiableShadow, true);
     }
   });
+
+  it("accepts assistant refusal messages with nullable content while preserving unknown-key closure", () => {
+    const refusal = { role: "assistant", content: null, refusal: "Cannot help" };
+    const history = [
+      { role: "user", content: "u1" },
+      refusal,
+      { role: "user", content: "u2" },
+      { role: "assistant", content: null, refusal: "No", extension: { x: 1 } },
+      { role: "user", content: "u3" },
+    ];
+    const p = runPlan("chat_completions", history, 3, 1);
+    assert.equal(p.originalGroups, 5);
+    assert.equal(p.outcome, "unsatisfiable");
+    assert.equal(p.wouldReject?.status, 413);
+
+    const ok = runPlan("chat_completions", [refusal], 10, 1);
+    assert.equal(ok.outcome, "shallow");
+    assert.equal(ok.originalGroups, 1);
+  });
 });
 
 describe("round 3 review gaps: Gemini ID sentinel, explicit ID uniqueness, and local value types", () => {
