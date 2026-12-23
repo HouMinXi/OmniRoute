@@ -95,6 +95,68 @@ function applySpecialFirst(groups: ShallowGroup[], protocol: HistoryProtocol): v
   }
 }
 
+interface GroupingState {
+  raw: MutableGroup[];
+  openTool: MutableGroup | null;
+}
+
+function addMessageFact(state: GroupingState, fact: ItemFacts, itemIndex: number): void {
+  state.openTool = null;
+  state.raw.push(createGroup(state.raw.length + 1, itemIndex, fact, false));
+}
+
+function addReasoningFact(state: GroupingState, fact: ItemFacts, itemIndex: number): void {
+  const last = state.raw.length > 0 ? state.raw[state.raw.length - 1] : null;
+  if (state.openTool !== null) {
+    appendToGroup(state.openTool, itemIndex, fact);
+    return;
+  }
+  if (last !== null && last.acceptsReasoning) {
+    appendToGroup(last, itemIndex, fact);
+    return;
+  }
+  state.raw.push(createGroup(state.raw.length + 1, itemIndex, fact, true));
+}
+
+function addToolFact(
+  state: GroupingState,
+  fact: ItemFacts,
+  itemIndex: number,
+  protocol: HistoryProtocol
+): void {
+  if (fact.boundary === "result") {
+    if (state.openTool !== null) {
+      appendToGroup(state.openTool, itemIndex, fact);
+    } else {
+      state.raw.push(createGroup(state.raw.length + 1, itemIndex, fact, false));
+    }
+    return;
+  }
+  // Tool call container: Responses merges consecutive function_call items into
+  // the open group; other protocols start a new tool group for a new call container.
+  if (protocol === "responses_inline" && state.openTool !== null) {
+    appendToGroup(state.openTool, itemIndex, fact);
+    return;
+  }
+  const group = createGroup(state.raw.length + 1, itemIndex, fact, false);
+  state.raw.push(group);
+  state.openTool = group;
+}
+
+function groupFacts(facts: readonly ItemFacts[], protocol: HistoryProtocol): MutableGroup[] {
+  const state: GroupingState = { raw: [], openTool: null };
+  facts.forEach((fact, itemIndex) => {
+    if (fact.boundary === "message") {
+      addMessageFact(state, fact, itemIndex);
+    } else if (fact.boundary === "reasoning") {
+      addReasoningFact(state, fact, itemIndex);
+    } else {
+      addToolFact(state, fact, itemIndex, protocol);
+    }
+  });
+  return state.raw;
+}
+
 /**
  * Shallow group automaton (spec 8.1). Cross-item IDs never decide N: an open tool
  * group absorbs immediately following tool-result containers regardless of ID
@@ -111,46 +173,7 @@ export function buildShallowGroups(
     if (!fact.validShape) shallowErrors.push(`item ${index} has an invalid local shape`);
   });
 
-  const raw: MutableGroup[] = [];
-  let openTool: MutableGroup | null = null;
-
-  facts.forEach((fact, itemIndex) => {
-    if (fact.boundary === "message") {
-      openTool = null;
-      raw.push(createGroup(raw.length + 1, itemIndex, fact, false));
-      return;
-    }
-    if (fact.boundary === "reasoning") {
-      const last = raw.length > 0 ? raw[raw.length - 1] : null;
-      if (openTool !== null) {
-        appendToGroup(openTool, itemIndex, fact);
-      } else if (last !== null && last.acceptsReasoning) {
-        appendToGroup(last, itemIndex, fact);
-      } else {
-        raw.push(createGroup(raw.length + 1, itemIndex, fact, true));
-      }
-      return;
-    }
-    if (fact.boundary === "result") {
-      if (openTool !== null) {
-        appendToGroup(openTool, itemIndex, fact);
-      } else {
-        raw.push(createGroup(raw.length + 1, itemIndex, fact, false));
-      }
-      return;
-    }
-    // Tool call container: Responses merges consecutive function_call items into
-    // the open group; other protocols start a new tool group for a new call container.
-    if (protocol === "responses_inline" && openTool !== null) {
-      appendToGroup(openTool, itemIndex, fact);
-    } else {
-      const group = createGroup(raw.length + 1, itemIndex, fact, false);
-      raw.push(group);
-      openTool = group;
-    }
-  });
-
-  const groups = raw.map(finish);
+  const groups = groupFacts(facts, protocol).map(finish);
   applySpecialFirst(groups, protocol);
   return { groups, shallowErrors };
 }

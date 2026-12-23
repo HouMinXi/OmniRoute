@@ -5,6 +5,7 @@ import { buildShallowGroups } from "../../../open-sse/services/historyCompaction
 import { deepScanGroups } from "../../../open-sse/services/historyCompaction/deepScan.ts";
 import { computeReferenceClosurePins } from "../../../open-sse/services/historyCompaction/referenceClosure.ts";
 import { selectOmissions } from "../../../open-sse/services/historyCompaction/window.ts";
+import type { HistoryProtocol } from "../../../open-sse/services/historyCompaction/types.ts";
 
 function ids(groups: Array<{ itemIndices: number[] }>): number[][] {
   return groups.map((group) => group.itemIndices);
@@ -213,7 +214,7 @@ describe("reference closure graph helper and window omission selection", () => {
 describe("deep scan ordering and counterfactual terminals", () => {
   function runDeep(
     items: unknown[],
-    protocol = "responses_inline" as const,
+    protocol: HistoryProtocol = "responses_inline",
     bodyExtra: Record<string, unknown> = {}
   ) {
     const { groups, shallowErrors } = buildShallowGroups(items, protocol);

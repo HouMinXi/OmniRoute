@@ -73,12 +73,21 @@ function inspectToolMessage(item: Record<string, unknown>): ItemFacts {
   return facts;
 }
 
+function applyAssistantBodyContent(item: Record<string, unknown>, facts: ItemFacts): boolean {
+  // OpenAI Chat assistant content is nullable (refusal-only messages).
+  if (item.content === null) {
+    if (hasUnknownKeys(item, CHAT_ITEM_KEYS)) facts.hasUnknownKind = true;
+    return true;
+  }
+  return applyBodyContent(item, facts);
+}
+
 function inspectAssistantMessage(item: Record<string, unknown>): ItemFacts {
   const facts = baseFacts();
   facts.isAssistant = true;
   const hasToolCalls = item.tool_calls !== undefined;
   if (!hasToolCalls) {
-    if (!applyBodyContent(item, facts)) return baseFacts(false);
+    if (!applyAssistantBodyContent(item, facts)) return baseFacts(false);
     return facts;
   }
   if (hasUnknownKeys(item, CHAT_ITEM_KEYS)) facts.hasUnknownKind = true;

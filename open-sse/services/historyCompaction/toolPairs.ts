@@ -6,6 +6,23 @@ import type { ShallowGroup } from "./shallow.ts";
  * still-unconsumed call in the same atomic group, and duplicate call IDs across
  * groups are rejected. Only the final group (lastGroup) may leave calls unclosed.
  */
+function openCallId(openById: Map<string, number>, seenCallIds: Set<string>, op: ToolOp): boolean {
+  const id = op.id as string;
+  if (seenCallIds.has(id)) return false;
+  seenCallIds.add(id);
+  openById.set(id, (openById.get(id) ?? 0) + 1);
+  return true;
+}
+
+function consumeCallId(openById: Map<string, number>, op: ToolOp): boolean {
+  const id = op.id as string;
+  const count = openById.get(id) ?? 0;
+  if (count < 1) return false;
+  if (count === 1) openById.delete(id);
+  else openById.set(id, count - 1);
+  return true;
+}
+
 function pairIdGroupValid(
   groupFacts: readonly ItemFacts[],
   groupIndex: number,
@@ -18,17 +35,10 @@ function pairIdGroupValid(
   for (const fact of groupFacts) {
     for (const op of fact.ops) {
       if (op.kind === "call") {
-        const id = op.id as string;
-        if (seenCallIds.has(id)) return false;
-        seenCallIds.add(id);
-        openById.set(id, (openById.get(id) ?? 0) + 1);
+        if (!openCallId(openById, seenCallIds, op)) return false;
         openTotal += 1;
       } else {
-        const id = op.id as string;
-        const count = openById.get(id) ?? 0;
-        if (count < 1) return false;
-        if (count === 1) openById.delete(id);
-        else openById.set(id, count - 1);
+        if (!consumeCallId(openById, op)) return false;
         openTotal -= 1;
       }
     }
