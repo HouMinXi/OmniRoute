@@ -35,6 +35,46 @@ export const OPAQUE_PATTERN_NAMES = new Set([
   "connection_string",
 ]);
 
+export function isMimeTypeCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 46 ||
+    code === 43 ||
+    code === 45
+  );
+}
+export function isBase64PayloadCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 43 ||
+    code === 47 ||
+    code === 61 ||
+    code === 95 ||
+    code === 45
+  );
+}
+export function* scanCodeRun(
+  text: string,
+  start: number,
+  end: number,
+  accept: (code: number) => boolean,
+  budget: CredentialScanBudget
+): Generator<void, number, void> {
+  let p = start;
+  while (p < end) {
+    const chunkStart = p;
+    const next = Math.min(p + 16384, end);
+    while (p < next && accept(text.charCodeAt(p))) p++;
+    const scanned = p - chunkStart;
+    if (scanned > 0 && budget.step(scanned)) yield;
+    if (p < next) break;
+  }
+  return p;
+}
 /**
  * Inline image data URLs are transport bytes: the legacy masker never rewrites inside them
  * (#13462). Their spans are filtered out after detection; a value that is exactly one data URL
@@ -52,48 +92,43 @@ function* imageDataUrlRegions(
   const marker = ";base64,";
   let index = 0;
   while ((index = text.indexOf(header, index)) !== -1) {
-    let p = index + header.length;
-    while (p < text.length) {
-      const code = text.charCodeAt(p);
-      const mime =
-        (code >= 48 && code <= 57) ||
-        (code >= 65 && code <= 90) ||
-        (code >= 97 && code <= 122) ||
-        code === 46 ||
-        code === 43 ||
-        code === 45;
-      if (!mime) break;
-      p++;
-      if ((p & 0x3fff) === 0 && budget.step(16384)) yield;
-    }
-    if (!text.startsWith(marker, p)) {
-      index = index + header.length;
+    if (budget.step(header.length)) yield;
+    const mimeEnd = yield* scanCodeRun(
+      text,
+      index + header.length,
+      text.length,
+      isMimeTypeCode,
+      budget
+    );
+    if (!text.startsWith(marker, mimeEnd)) {
+      index += header.length;
       continue;
     }
-    let q = p + marker.length;
-    const payloadStart = q;
-    while (q < text.length) {
-      const code = text.charCodeAt(q);
-      const payload =
-        (code >= 48 && code <= 57) ||
-        (code >= 65 && code <= 90) ||
-        (code >= 97 && code <= 122) ||
-        code === 43 ||
-        code === 47 ||
-        code === 61 ||
-        code === 95 ||
-        code === 45;
-      if (!payload) break;
-      q++;
-      if ((q & 0x3fff) === 0 && budget.step(16384)) yield;
-    }
-    if (q > payloadStart) regions.push({ start: index, end: q });
-    index = q;
+    const payloadStart = mimeEnd + marker.length;
+    const payloadEnd = yield* scanCodeRun(
+      text,
+      payloadStart,
+      text.length,
+      isBase64PayloadCode,
+      budget
+    );
+    if (payloadEnd > payloadStart) regions.push({ start: index, end: payloadEnd });
+    index = payloadEnd;
   }
   return regions;
 }
 
-const BASE64_URL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/_-";
+function isBase64UrlCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 43 ||
+    code === 47 ||
+    code === 95 ||
+    code === 45
+  );
+}
 
 function base64UrlRunEnd(text: string): number {
   let end = text.length;
@@ -137,7 +172,7 @@ export function isOpaqueBlob(text: string): boolean {
   const end = base64UrlRunEnd(text);
   if (end < 256) return false;
   for (let index = 0; index < end; index++) {
-    if (!BASE64_URL_CHARS.includes(text[index])) return false;
+    if (!isBase64UrlCode(text.charCodeAt(index))) return false;
   }
   return true;
 }
@@ -151,7 +186,7 @@ export function* isOpaqueBlobAsync(
   const end = base64UrlRunEnd(text);
   if (end < 256) return false;
   for (let index = 0; index < end; index++) {
-    if (!BASE64_URL_CHARS.includes(text[index])) return false;
+    if (!isBase64UrlCode(text.charCodeAt(index))) return false;
     if ((index & 0x3fff) === 0 && budget.step(16384)) yield;
   }
   return true;
@@ -225,23 +260,23 @@ function* preservedReference(
   end: number,
   budget: CredentialScanBudget
 ): Generator<void, boolean, void> {
+  if (end - start > 64) return false;
   const first = text[start];
   if (first !== "$" && first !== "%") return false;
   let p = start + 1;
   let closing = "";
   if (first === "%") closing = "%";
-  else if (text[p] === "{") closing = "}";
-  if (text[p] === "{" && first === "$") p++;
+  else if (text[p] === "{") {
+    closing = "}";
+    p++;
+  }
   const nameStart = p;
   for (; p < end - closing.length; p++) {
     if (!(p === nameStart ? /[A-Za-z_]/ : /[A-Za-z0-9_]/).test(text[p])) return false;
     if (budget.step()) yield;
   }
   return (
-    p > nameStart &&
-    (!closing || text[p] === closing) &&
-    end - start <= 64 &&
-    REFERENCE.test(text.slice(start, end))
+    p > nameStart && (!closing || text[p] === closing) && REFERENCE.test(text.slice(start, end))
   );
 }
 
@@ -294,9 +329,12 @@ function* scanWhile(
   budget: CredentialScanBudget
 ): Generator<void, number, void> {
   let p = start;
-  while (p < end && matches(text[p])) {
-    p++;
-    if (budget.step()) yield;
+  while (p < end) {
+    const chunkStart = p;
+    const next = Math.min(p + 16384, end);
+    while (p < next && matches(text[p])) p++;
+    if (p > chunkStart && budget.step(p - chunkStart)) yield;
+    if (p < next) break;
   }
   return p;
 }
@@ -315,6 +353,28 @@ function* assignmentBounds(
   return yield* unquotedAssignmentBounds(text, p, end, budget);
 }
 
+function* findCodeChar(
+  text: string,
+  code: number,
+  start: number,
+  end: number,
+  budget: CredentialScanBudget
+): Generator<void, number, void> {
+  let p = start;
+  while (p < end) {
+    const chunkStart = p;
+    const next = Math.min(p + 16384, end);
+    for (; p < next; p++) {
+      if (text.charCodeAt(p) === code) {
+        const found = p;
+        if (budget.step(found - chunkStart + 1)) yield;
+        return found;
+      }
+    }
+    if (budget.step(next - chunkStart)) yield;
+  }
+  return -1;
+}
 function* quotedAssignmentBounds(
   text: string,
   start: number,
@@ -323,20 +383,42 @@ function* quotedAssignmentBounds(
   budget: CredentialScanBudget
 ): Generator<void, AssignmentBounds, void> {
   let p = start;
-  for (; p < end; p++) {
-    if (budget.step()) yield;
-    if (quote === '"' && text[p] === "\\") {
-      p++;
-      if (budget.step()) yield;
+  const quoteCode = quote.charCodeAt(0);
+  while (p < end) {
+    const closing = yield* findCodeChar(text, quoteCode, p, end, budget);
+    if (closing === -1) break;
+    if (quote === '"' && (yield* escapedQuote(text, start, closing, budget))) {
+      p = closing + 1;
       continue;
     }
-    if (text[p] === quote) break;
+    return { valueStart: start, valueEnd: closing };
   }
   // An unterminated quote still has a delimited-enough value: redact to the end of the line
   // instead of rejecting the whole chat request, and keep whatever follows a closed value.
-  if (p >= end) return { valueStart: start, valueEnd: end };
-  const valueEnd = p++;
-  return { valueStart: start, valueEnd };
+  return { valueStart: start, valueEnd: end };
+}
+function* escapedQuote(
+  text: string,
+  start: number,
+  offset: number,
+  budget: CredentialScanBudget
+): Generator<void, boolean, void> {
+  let previous = offset - 1;
+  if (previous < start || text.charCodeAt(previous) !== 92) return false;
+  let escaped = false;
+  let count = 0;
+  let charged = 0;
+  for (; previous >= start && text.charCodeAt(previous) === 92; previous--) {
+    escaped = !escaped;
+    count++;
+    if ((count & 0x3fff) === 0) {
+      charged += 16384;
+      if (budget.step(16384)) yield;
+    }
+  }
+  const remainder = count - charged;
+  if (remainder > 0 && budget.step(remainder)) yield;
+  return escaped;
 }
 
 function* unquotedAssignmentBounds(
@@ -346,12 +428,15 @@ function* unquotedAssignmentBounds(
   budget: CredentialScanBudget
 ): Generator<void, AssignmentBounds, void> {
   let valueEnd = end;
-  for (let p = start; p < end; p++) {
-    if (budget.step()) yield;
-    if (text[p] === "#" && p > start && horizontal(text[p - 1])) {
-      valueEnd = p;
+  let p = start;
+  while (p < end) {
+    const hash = yield* findCodeChar(text, 35, p, end, budget);
+    if (hash === -1) break;
+    if (hash > start && horizontal(text[hash - 1])) {
+      valueEnd = hash;
       break;
     }
+    p = hash + 1;
   }
   while (valueEnd > start && horizontal(text[valueEnd - 1])) {
     valueEnd--;
@@ -366,10 +451,10 @@ function* environmentSpans(
 ): Generator<void, CredentialSpan[], void> {
   const spans: CredentialSpan[] = [];
   let start = 0;
-  for (let p = 0; p <= text.length; p++) {
-    if (budget.step()) yield;
-    if (p !== text.length && text[p] !== "\n" && text[p] !== "\r") continue;
-    const span = yield* assignment(text, start, p, budget);
+  while (start <= text.length) {
+    const end = yield* lineEnd(text, start, budget);
+    if (budget.step(end - start + 1)) yield;
+    const span = yield* assignment(text, start, end, budget);
     if (span) {
       budget.allocate(5);
       spans.push(span);
@@ -377,12 +462,29 @@ function* environmentSpans(
       // field array to hundreds of MiB before any later check could run.
       if (spans.length > MAX_SPANS) throw new CredentialProtectionFailure();
     }
-    if (text[p] === "\r" && text[p + 1] === "\n") p++;
-    start = p + 1;
+    if (end === text.length) break;
+    start = text[end] === "\r" && text[end + 1] === "\n" ? end + 2 : end + 1;
   }
   return spans;
 }
 
+function* lineEnd(
+  text: string,
+  start: number,
+  budget: CredentialScanBudget
+): Generator<void, number, void> {
+  let p = start;
+  while (p < text.length) {
+    const chunkStart = p;
+    const next = Math.min(p + 16384, text.length);
+    for (; p < next; p++) {
+      const code = text.charCodeAt(p);
+      if (code === 10 || code === 13) return p;
+    }
+    if (budget.step(next - chunkStart)) yield;
+  }
+  return text.length;
+}
 export function* applyCredentialSpans(
   text: string,
   spans: readonly CredentialSpan[],
@@ -442,6 +544,20 @@ for (const pattern of CREDENTIAL_PATTERNS) {
     byInitial.set(first, list);
   }
 }
+const byInitialCode: Array<CatalogEntry[] | undefined> = new Array(128);
+for (const [first, list] of byInitial) byInitialCode[first.charCodeAt(0)] = list;
+function isLabelChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 45 ||
+    code === 95
+  );
+}
+function labelStart(text: string, p: number, code: number): boolean {
+  return isLabelChar(code) && (p === 0 || !isLabelChar(text.charCodeAt(p - 1)));
+}
 const alphabets = new Map<string, RegExp>();
 function inAlphabet(c: string, alphabet: string): boolean {
   let regex = alphabets.get(alphabet);
@@ -490,22 +606,55 @@ function regexAt(text: string, start: number, pattern: CredentialPattern, width:
   return match ? start + match[0].length : start;
 }
 
+const alphabetTables = new Map<string, Uint8Array>();
+function asciiAlphabetTable(alphabet: string): Uint8Array {
+  let table = alphabetTables.get(alphabet);
+  if (!table) {
+    table = new Uint8Array(128);
+    for (let code = 0; code < 128; code++) {
+      if (inAlphabet(String.fromCharCode(code), alphabet)) table[code] = 1;
+    }
+    alphabetTables.set(alphabet, table);
+  }
+  return table;
+}
 function* consume(
   text: string,
   start: number,
   alphabet: string,
   budget: CredentialScanBudget
 ): Generator<void, number, void> {
+  const table = asciiAlphabetTable(alphabet);
   let end = start;
-  while (end < text.length && inAlphabet(text[end], alphabet)) {
-    end++;
-    if (budget.step()) yield;
+  while (end < text.length) {
+    const chunkStart = end;
+    const next = Math.min(end + 16384, text.length);
+    while (end < next) {
+      const code = text.charCodeAt(end);
+      if (!(code < 128 ? table[code] : inAlphabet(text[end], alphabet))) break;
+      end++;
+    }
+    const scanned = end - chunkStart;
+    if (scanned > 0 && budget.step(scanned)) yield;
+    if (end < next) break;
   }
   return end;
 }
 
 const EXHAUSTED = -1;
 
+function* trimJwtTail(
+  text: string,
+  p: number,
+  finalStart: number,
+  budget: CredentialScanBudget
+): Generator<void, number, void> {
+  while (p > finalStart && !word(text[p - 1])) {
+    p--;
+    if (budget.step()) yield;
+  }
+  return p;
+}
 function* jwtEnd(
   text: string,
   start: number,
@@ -515,19 +664,15 @@ function* jwtEnd(
   let p = start + 3;
   let finalStart = p;
   for (let part = 0; part < 3; part++) {
-    const begin = p;
     if (part === 2) finalStart = p;
+    const begin = p;
     p = yield* consume(text, p, "A-Za-z0-9_-", budget);
     if (p - begin < 10) return start;
-    if (part < 2) {
-      if (text[p] !== ".") return p >= text.length ? EXHAUSTED : start;
-      p++;
-    }
+    if (part === 2) break;
+    if (text[p] !== ".") return p >= text.length ? EXHAUSTED : start;
+    p++;
   }
-  while (p > finalStart && !word(text[p - 1])) {
-    p--;
-    if (budget.step()) yield;
-  }
+  p = yield* trimJwtTail(text, p, finalStart, budget);
   return p - finalStart >= 10 ? p : start;
 }
 
@@ -610,17 +755,31 @@ function* labelEndOffset(
     p += prefix.length;
     if (budget.step(prefix.length)) yield;
   } else {
-    if (/[A-Za-z0-9_-]/.test(text[p - 1] ?? "")) return null;
-    while (p < text.length && /[A-Za-z0-9_-]/.test(text[p])) {
+    if (isLabelChar(text.charCodeAt(p - 1))) return null;
+    while (p < text.length && isLabelChar(text.charCodeAt(p))) {
       p++;
-      if (budget.step()) yield;
+      if ((p & 0x3fff) === 0 && budget.step(16384)) yield;
     }
   }
   return p;
 }
 
 function whitespace(c: string): boolean {
-  return /\s/.test(c);
+  if (!c) return false;
+  const code = c.charCodeAt(0);
+  return (
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
+    code === 160 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
 }
 
 function* labelValueOffset(
@@ -726,13 +885,92 @@ export function unionCredentialSpans(all: CredentialSpan[]): CredentialSpan[] {
   return union;
 }
 
+function patternsAtCode(code: number): CatalogEntry[] | undefined {
+  const folded = code >= 65 && code <= 90 ? code + 32 : code;
+  return folded < 128 ? byInitialCode[folded] : undefined;
+}
+function startsAsciiFoldAt(text: string, p: number, prefix: string): boolean {
+  if (p + prefix.length > text.length) return false;
+  for (let index = 0; index < prefix.length; index++) {
+    let code = text.charCodeAt(p + index);
+    if (code >= 65 && code <= 90) code += 32;
+    let expected = prefix.charCodeAt(index);
+    if (expected >= 65 && expected <= 90) expected += 32;
+    if (code !== expected) return false;
+  }
+  return true;
+}
+function prefixMatchesAt(text: string, p: number, pattern: CatalogEntry): boolean {
+  const { kind, prefixes } = pattern.scan;
+  for (const prefix of prefixes) {
+    if (kind === "header") {
+      if (startsAsciiFoldAt(text, p, prefix)) return true;
+    } else if (text.startsWith(prefix, p)) {
+      return true;
+    }
+  }
+  return false;
+}
+function isAsciiWhitespaceCode(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+function plausibleLabelStart(text: string, p: number): boolean {
+  const limit = Math.min(text.length, p + 129);
+  let cursor = p;
+  while (cursor < limit && isLabelChar(text.charCodeAt(cursor))) cursor++;
+  if (cursor === limit) return true;
+  const quote = text.charCodeAt(cursor);
+  if (quote === 34 || quote === 39) {
+    cursor++;
+    if (cursor === limit) return true;
+  }
+  while (cursor < limit) {
+    const code = text.charCodeAt(cursor);
+    if (isAsciiWhitespaceCode(code)) {
+      cursor++;
+      continue;
+    }
+    if (code >= 128) return true;
+    return code === 58 || code === 61;
+  }
+  return cursor === limit;
+}
+function labelCandidateAt(text: string, p: number, code: number): boolean {
+  return labelStart(text, p, code) && plausibleLabelStart(text, p);
+}
+function* collectSignatureBlock(
+  text: string,
+  start: number,
+  end: number,
+  lanes: Map<CredentialCategory, SignatureLane>,
+  label: CatalogEntry | null,
+  covered: Map<CredentialCategory, number>,
+  state: { spans: number },
+  budget: CredentialScanBudget
+): Generator<void, void, void> {
+  for (let p = start; p < end; p++) {
+    const code = text.charCodeAt(p);
+    const patterns = patternsAtCode(code);
+    if (patterns) {
+      for (const pattern of patterns) {
+        if (!lanes.has(pattern.name) || !prefixMatchesAt(text, p, pattern)) continue;
+        yield* collectSignature(text, p, pattern, lanes, covered, state, budget);
+      }
+    }
+    if (label && labelCandidateAt(text, p, code)) {
+      yield* collectSignature(text, p, label, lanes, covered, state, budget);
+    }
+  }
+}
 function* collectSignatureLanes(
   text: string,
   budget: CredentialScanBudget,
   opaque: boolean
 ): Generator<void, Map<CredentialCategory, SignatureLane>, void> {
   const lanes = new Map<CredentialCategory, SignatureLane>();
-  const label = CREDENTIAL_PATTERNS.find((p) => p.name === "labelled_secret");
+  const label = opaque
+    ? null
+    : (CREDENTIAL_PATTERNS.find((p) => p.name === "labelled_secret") ?? null);
   const covered = new Map<CredentialCategory, number>();
   const state = { spans: 0 };
   for (const pattern of CREDENTIAL_PATTERNS) {
@@ -741,18 +979,10 @@ function* collectSignatureLanes(
     budget.allocate(3);
     lanes.set(pattern.name, { spans: [], index: 0 });
   }
-  for (let p = 0; p < text.length; p++) {
-    if (budget.step()) yield;
-    const patterns = byInitial.get(text[p].toLowerCase()) ?? [];
-    const possibleLabel =
-      !opaque && label && /[A-Za-z0-9_-]/.test(text[p]) && !/[A-Za-z0-9_-]/.test(text[p - 1] ?? "");
-    for (const pattern of patterns) {
-      if (!lanes.has(pattern.name)) continue;
-      yield* collectSignature(text, p, pattern, lanes, covered, state, budget);
-    }
-    if (possibleLabel && label) {
-      yield* collectSignature(text, p, label, lanes, covered, state, budget);
-    }
+  for (let block = 0; block < text.length; block += 1024) {
+    const end = Math.min(block + 1024, text.length);
+    yield* collectSignatureBlock(text, block, end, lanes, label, covered, state, budget);
+    if (budget.step(end - block)) yield;
   }
   return lanes;
 }

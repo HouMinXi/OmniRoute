@@ -503,6 +503,22 @@ export function resolvePinnedConnectionBinding(
   return single ? { connectionId: single, allowedConnectionIds } : { allowedConnectionIds };
 }
 
+function handlePinnedDispatchFailure(
+  pinErr: unknown,
+  preContentTransportRecovery: boolean,
+  signal: AbortSignal | null | undefined,
+  pinnedModel: string,
+  log: ComboLogger
+): Response | null {
+  if (isCredentialProtectionFailure(pinErr)) throw pinErr;
+  if (recoveryAborted(preContentTransportRecovery, signal))
+    return errorResponse(499, "Client disconnected");
+  log.warn(
+    "COMBO",
+    `Pinned model ${pinnedModel} threw error: ${pinErr instanceof Error ? pinErr.message : String(pinErr)}, falling through to combo retry/fallback`
+  );
+  return null;
+}
 /**
  * Dispatch to the honored pin and decide whether its response is served. Returns the response to
  * serve (including a 499 when the client went away), or null to fall through to the combo strategy.
@@ -556,13 +572,14 @@ async function dispatchHonoredPin(args: {
       modelPinned: true,
     } as SingleModelTarget);
   } catch (pinErr) {
-    if (isCredentialProtectionFailure(pinErr)) throw pinErr;
-    if (recoveryAborted(preContentTransportRecovery, signal))
-      return errorResponse(499, "Client disconnected");
-    log.warn(
-      "COMBO",
-      `Pinned model ${pinnedModel} threw error: ${pinErr instanceof Error ? pinErr.message : String(pinErr)}, falling through to combo retry/fallback`
+    const failure = handlePinnedDispatchFailure(
+      pinErr,
+      preContentTransportRecovery,
+      signal,
+      pinnedModel,
+      log
     );
+    if (failure) return failure;
   }
   if (recoveryAborted(preContentTransportRecovery, signal)) {
     if (pinnedResult) releaseRejectedQualityResponse(pinnedResult, pinnedResult);
