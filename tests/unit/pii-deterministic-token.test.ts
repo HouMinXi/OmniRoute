@@ -16,7 +16,7 @@ const {
   hasMintedPiiTokens,
 } = await import("../../src/lib/pii/tokenVault.ts");
 
-const SECRET = "0123456789abcdef0123456789abcdef";
+const SECRET = "fixture-".repeat(4);
 const EMAIL = "minxi@example.com";
 
 function withEnv(env: Record<string, string | undefined>, fn: () => void): void {
@@ -104,6 +104,16 @@ test("a scope change changes the surrogate", () => {
       });
     }
   );
+});
+
+test("short or constant secrets fall back to per-request tokens", (t) => {
+  const warn = t.mock.method(process, "emitWarning", () => {});
+  for (const weak of ["ab".repeat(7), "z".repeat(32)]) {
+    withEnv({ PII_TOKEN_MODE: "deterministic", PII_TOKEN_SECRET: weak }, () => {
+      assert.notEqual(tokenFor(EMAIL), tokenFor(EMAIL));
+    });
+  }
+  assert.equal(warn.mock.callCount(), 4);
 });
 
 test("without a secret the vault keeps the old random behaviour", () => {
