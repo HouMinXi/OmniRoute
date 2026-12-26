@@ -264,6 +264,16 @@ test("catalog cases exercise every declared signature prefix", () => {
   }
 });
 
+test("overlapping labels and provider signatures keep both surrounding words", async () => {
+  const specimen = "sk-proj-" + "A".repeat(48);
+  const result = await protectCredentialContent(
+    "before api_key: " + specimen + ", then " + specimen + " after",
+    options
+  );
+  assert.equal(result.value, "before api_key: [REDACTED:openai], then [REDACTED:openai] after");
+  assert.deepEqual(result.detections, [{ type: "openai_proj", count: 2 }]);
+});
+
 test("bounded signatures agree with the unchanged regular-expression catalog", async () => {
   let cases = 0;
   for (const [category, specimen] of signatureCases) {
@@ -523,6 +533,32 @@ test("a media-looking prefix cannot exempt a textual carrier", async () => {
       { type: "secret", count: 1 },
     ]);
   }
+});
+
+test("explicit token and authorization fields stay private in objects and JSON", async () => {
+  const payload = { token: "sample", authorization: "Bearer sample", tokenCount: "keep" };
+  const expected = { token: marker, authorization: marker, tokenCount: "keep" };
+  for (const carrier of ["request", "text"] as const) {
+    const result = await protectCredentialContent(payload, { ...options, carrier });
+    assert.deepEqual(result.value, expected);
+    const encoded = await protectCredentialContent(JSON.stringify(payload), {
+      ...options,
+      carrier,
+    });
+    assert.deepEqual(encoded.value, JSON.stringify(expected));
+  }
+});
+
+test("Responses reasoning summaries scan text and fields without changing encrypted data", async () => {
+  const summary = [{ type: "summary_text", text: 'password="x"', api_key: "sample" }];
+  const item = { type: "reasoning", summary, encrypted_content: 'password="opaque"' };
+  const result = await protectCredentialContent(
+    { input: [item] },
+    { ...options, carrier: "request" }
+  );
+  const masked = [{ type: "summary_text", text: 'password="' + marker + '"', api_key: marker }];
+  assert.deepEqual(result.value, { input: [{ ...item, summary: masked }] });
+  assert.deepEqual(result.detections, [{ type: "secret", count: 2 }]);
 });
 
 test("explicit credential fields replace media-looking literals completely", async () => {

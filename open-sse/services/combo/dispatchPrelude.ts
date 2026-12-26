@@ -55,7 +55,7 @@ import {
   recordStickyRoundRobinSuccess,
   recordStickyWeightedSuccess,
   resolveComboStickyRoundRobinLimit,
-  rrCounters,
+  advanceRrCounter,
 } from "./rrState.ts";
 import { executeRuntimeUnitCombo } from "./runtimeUnits.ts";
 import { resolveOccupancySessionKey } from "./promptCacheAffinity.ts";
@@ -503,6 +503,16 @@ export function resolvePinnedConnectionBinding(
   return single ? { connectionId: single, allowedConnectionIds } : { allowedConnectionIds };
 }
 
+function pinnedPromptContext(targets: ReturnType<typeof resolveComboTargets>, modelId: string) {
+  const target = targets.find((t) => t.modelStr === modelId);
+  return {
+    modelId,
+    providerId: target && target.provider !== "unknown" ? target.provider : "",
+    account: typeof target?.label === "string" ? target.label.trim() : "",
+    fingerprint: target ? (resolveTargetFingerprint(target) ?? "") : "",
+  };
+}
+
 /**
  * Dispatch to the honored pin and decide whether its response is served. Returns the response to
  * serve (including a 499 when the client went away), or null to fall through to the combo strategy.
@@ -539,16 +549,11 @@ async function dispatchHonoredPin(args: {
     // a session pin bypasses the main loop, so without this the template would
     // go literal from the second in-session request on. Target context comes
     // from the pinned model's resolved combo target when available.
-    const pinnedTarget = comboTargets.find((t) => t.modelStr === pinnedModel);
-    const pinnedBody = expandComboSystemPromptIfPresent(body, combo, {
-      modelId: pinnedModel,
-      providerId: pinnedTarget && pinnedTarget.provider !== "unknown" ? pinnedTarget.provider : "",
-      account:
-        typeof pinnedTarget?.label === "string" && pinnedTarget.label.trim().length > 0
-          ? pinnedTarget.label.trim()
-          : "",
-      fingerprint: pinnedTarget ? (resolveTargetFingerprint(pinnedTarget) ?? "") : "",
-    });
+    const pinnedBody = expandComboSystemPromptIfPresent(
+      body,
+      combo,
+      pinnedPromptContext(comboTargets, pinnedModel)
+    );
     if (recoveryAborted(preContentTransportRecovery, signal))
       return errorResponse(499, "Client disconnected");
     pinnedResult = await handleSingleModelWithTimeout(pinnedBody, pinnedModel, {
@@ -1041,6 +1046,7 @@ type RuntimeUnitOrdering = {
   /** Non-null only for round-robin — drives the post-success sticky recording. */
   stickyLimit: number | null;
   stickyTargets: ResolvedComboUnit[];
+  rotationCounter?: number;
 };
 
 /**
@@ -1090,6 +1096,7 @@ async function orderRuntimeUnits(args: {
   }
   let runtimeStickyLimit: number | null = null;
   let runtimeStickyTargets: ResolvedComboUnit[] = runtimeUnits;
+  let rotationCounter: number | undefined;
   if (stickyPin === "round-robin") {
     const perComboStickyLimit = (config as Record<string, unknown>).stickyRoundRobinLimit;
     runtimeStickyLimit = resolveComboStickyRoundRobinLimit(
@@ -1101,7 +1108,8 @@ async function orderRuntimeUnits(args: {
       runtimeUnits,
       runtimeStickyLimit
     );
-    if (runtimeStickyLimit <= 1) rrCounters.set(combo.name, counter + 1);
+    rotationCounter = counter;
+    if (runtimeStickyLimit <= 1) advanceRrCounter(combo.name, counter + 1);
     runtimeUnits = runtimeUnits.map(
       (_, offset) => runtimeUnits[(startIndex + offset) % runtimeUnits.length]
     );
@@ -1112,6 +1120,7 @@ async function orderRuntimeUnits(args: {
     executionStrategy: unitExecutionStrategy,
     stickyLimit: runtimeStickyLimit,
     stickyTargets: runtimeStickyTargets,
+    rotationCounter,
   };
 }
 
@@ -1167,6 +1176,8 @@ async function orderRuntimeUnitsForStrategy(
   const jevOrdering = await orderJevRuntimeUnits({
     units: executeModeUnits,
     occupancySessionKey: resolveOccupancySessionKey(args.relayOptions),
+    stickySessionKey: args.relayOptions?.occupancySessionKey ?? null,
+    callerScope: args.relayOptions?.apiKeyId ?? null,
     body,
     comboName: combo.name,
     config,
@@ -1226,6 +1237,7 @@ export async function tryRuntimeUnitDispatch(
     executionStrategy: unitExecutionStrategy,
     stickyLimit: runtimeStickyLimit,
     stickyTargets: runtimeStickyTargets,
+    rotationCounter,
   } = ordering;
 
   const execution = await executeRuntimeUnitCombo({
@@ -1253,6 +1265,7 @@ export async function tryRuntimeUnitDispatch(
     execution,
     stickyLimit: runtimeStickyLimit,
     stickyTargets: runtimeStickyTargets,
+    rotationCounter,
   });
   return execution.response;
 }
@@ -1268,6 +1281,7 @@ function recordRuntimeUnitStickySuccess(args: {
   execution: { response: Response; unit: ResolvedComboUnit | null };
   stickyLimit: number | null;
   stickyTargets: ResolvedComboUnit[];
+  rotationCounter?: number;
 }): void {
   const { strategy, combo, config, execution, stickyLimit, stickyTargets } = args;
   const { stickyPin } = getStrategyTraits(strategy);
@@ -1285,6 +1299,12 @@ function recordRuntimeUnitStickySuccess(args: {
     stickyLimit &&
     stickyLimit > 1
   ) {
-    recordStickyRoundRobinSuccess(combo.name, execution.unit, stickyLimit, stickyTargets);
+    recordStickyRoundRobinSuccess(
+      combo.name,
+      execution.unit,
+      stickyLimit,
+      stickyTargets,
+      args.rotationCounter
+    );
   }
 }

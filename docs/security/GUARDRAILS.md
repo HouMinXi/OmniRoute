@@ -26,8 +26,10 @@ setting while that policy is on. If reading the saved policy fails, the policy
 resolves to disabled (opt-in default). Alongside the label names above, the
 shared label list also matches `private_key`, `credential`, `cookie`,
 `session_key`, `signing_key` and `encryption_key` (underscore or hyphen). A
-structured field explicitly named as a credential (for example `api_key` or
-`password`) has its string value redacted without a minimum length.
+structured field explicitly named as a credential (for example `api_key`,
+`password`, `token` or `authorization`) has its string value redacted without a
+minimum length. The scanner checks Responses reasoning summaries but leaves
+encrypted content unchanged.
 
 The hooks do **not** run on every route or every response. Read
 [Coverage and limits](#coverage-and-limits) before relying on a guardrail as a
@@ -772,8 +774,13 @@ Runs on **both** stages.
   `output_text` and `output[].content[].text`). If any redaction occurs, the
   modified response replaces the original.
 
-The guardrail never blocks; it only annotates (`meta.detections`,
-`meta.redacted`) or rewrites.
+The guardrail never blocks a request; it only annotates (`meta.detections`,
+`meta.redacted`) or rewrites. It blocks a non-streaming response, which then gets a
+`400`, when `PII_RESPONSE_SANITIZATION_MODE=block` finds a match and when the
+response cannot be checked. A streaming response ends with an error at a match in its
+text: what comes before the match may already have been sent, the match is not. In that mode
+a response from the semantic cache goes through the post-call hooks before it is replayed. If
+one of them blocks or changes it, the request goes to the provider.
 
 **Reversible vault (`PII_REVERSIBLE_VAULT_ENABLED`, default `false`).** When both
 `PII_REDACTION_ENABLED` and `PII_REVERSIBLE_VAULT_ENABLED` are on (DB override >
@@ -875,9 +882,8 @@ from loopback.
 Because the digit-only formats collide with order numbers, build numbers and
 timestamps, the weakest ones (`za_vat`, `za_tax_ref`) need the keyword cue, and
 a bare ten-digit `0..` number is not treated as a South African phone number.
-Spaced IBANs (`GB29 NWBK ...`) are not matched. On the streaming path the cue is
-looked up inside the current chunk only. The ids sit ahead of the generic phone
-patterns, so a validated identifier keeps its own placeholder
+Spaced IBANs (`GB29 NWBK ...`) are not matched. The ids sit ahead of the generic
+phone patterns, so a validated identifier keeps its own placeholder
 (`[IBAN_REDACTED]`, `[NL_BSN_REDACTED]`, ...). The `gdpr` and `popia` templates
 select the EU and South African ids respectively. Masking itself stays opt-in
 (Hard Rule #20): nothing here changes a feature-flag default.
@@ -951,8 +957,9 @@ to the upstream provider or back to the client.
 - A value behind a label is masked even when it has no provider prefix:
   `DB_PASSWORD=…`, `AWS_SECRET_ACCESS_KEY=…`, `client_secret: …`, `?api_key=…`
   (labels: `password`, `passwd`, `secret`, `secret_key`, `secret_access_key`,
-  `api_key`, `access_token`, `refresh_token`, `auth_token`, with any prefix such
-  as `DB_`). The label and separator stay and the value becomes
+  `api_key`, `access_token`, `refresh_token`, `auth_token`, `private_key`,
+  `session_key`, `signing_key`, `encryption_key`, `credential`, `cookie`, with
+  prefixes such as `DB_`). The label and separator stay and the value becomes
   `[REDACTED:secret]`. The value needs 12 or more characters, so prose such as
   `password: required` stays readable; a value that starts with `$` or `%` (a
   variable reference) is left alone.
@@ -1281,7 +1288,7 @@ deliberately when the behavior changes.
 | Hook / control                      | Runs on                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `runPreCallHooks`                   | Requests handled by `handleChat` (`src/sse/handlers/chat.ts`): `/v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/responses` (and `/v1/responses/*`), `/v1/relay/chat/completions`, `/v1/providers/{provider}/chat/completions`, `/v1/api/chat`, `/v1/antigravity`, `/v1beta/models/*`, and the Telegram chat proxy. Also the dashboard test endpoint `/api/guardrails/test`. A pre-call block returns HTTP 400. |
-| `runPostCallHooks`                  | **Non-streaming** chat responses only (`open-sse/handlers/chatCore/nonStreamingResponse.ts`). Streamed responses never reach it.                                                                                                                                                                                                                                                                                              |
+| `runPostCallHooks`                  | **Non-streaming** chat responses only (`open-sse/handlers/chatCore/nonStreamingResponse.ts`), and semantic cache entries when the PII filter is in `block` mode (`postCallGuardrailContext.ts`). Streamed responses never reach it.                                                                                                                                                                                           |
 | Streaming PII                       | `createPiiSseTransform` (`src/lib/streamingPiiTransform.ts`), piped in `streamingPipeline.ts` when `PII_RESPONSE_SANITIZATION` is on. It is not a guardrail, so the disable channels don't affect it.                                                                                                                                                                                                                         |
 | Reversible PII vault                | Requests handled by `handleChat` only, when `PII_REDACTION_ENABLED` and `PII_REVERSIBLE_VAULT_ENABLED` are on. Tokens are minted by the `pii-masker` pre-call and restored at the `handleChat` exit (`src/lib/pii/requestTokenVaultScope.ts`). Disabling `pii-masker` for a request means nothing is minted.                                                                                                                  |
 | Injection-guard middleware (legacy) | Every prompt-bearing `/v1` route, chat-family included (see [route coverage](#injection-guard-route-coverage--red-team-phase-8--block-d)). Prompt injection only.                                                                                                                                                                                                                                                             |

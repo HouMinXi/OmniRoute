@@ -772,6 +772,8 @@ export async function dispatchWithCooldownRetry(opts: {
         setTry < extra.maxSetRetries &&
         !comboRequestMalformed &&
         !state.requestScopedFailureSeen &&
+        // Sticky per request: one failover-only failure disables every later set retry.
+        !state.failoverOnlyFailureSeen &&
         !state.cachedQuotaFallbackUsed
       ) {
         setTry++;
@@ -1006,6 +1008,7 @@ export async function dispatchWithCooldownRetry(opts: {
       // so the real reason is always available.
       if (
         !state.cachedQuotaFallbackUsed &&
+        !state.failoverOnlyFailureSeen &&
         extra.comboCooldownWaitEnabled &&
         state.earliestRetryAfter
       ) {

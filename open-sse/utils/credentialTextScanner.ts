@@ -35,60 +35,78 @@ export const OPAQUE_PATTERN_NAMES = new Set([
   "connection_string",
 ]);
 
-/**
- * Inline image data URLs are transport bytes: the legacy masker never rewrites inside them
- * (#13462). Their spans are filtered out after detection; a value that is exactly one data URL
- * is skipped before the scan by the structured carrier's all-image fast path.
- */
+const IMAGE_HEADER = "data:image/";
+const IMAGE_MARKER = ";base64,";
+
+function asciiAlphanumeric(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function imagePayloadChar(code: number): boolean {
+  return (
+    asciiAlphanumeric(code) ||
+    code === 43 ||
+    code === 47 ||
+    code === 61 ||
+    code === 95 ||
+    code === 45
+  );
+}
+
+// A regex over an unfinished header can block the scan pump for the whole input.
+function* imageEnd(
+  text: string,
+  start: number,
+  budget: CredentialScanBudget
+): Generator<void, number, void> {
+  let pos = start + IMAGE_HEADER.length;
+  while (pos < text.length) {
+    const code = text.charCodeAt(pos);
+    if (!asciiAlphanumeric(code) && code !== 46 && code !== 43 && code !== 45) break;
+    pos++;
+    if ((pos & 0x3fff) === 0 && budget.step(16384)) yield;
+  }
+  if (!text.startsWith(IMAGE_MARKER, pos)) return -1;
+  pos += IMAGE_MARKER.length;
+  const begin = pos;
+  while (pos < text.length && imagePayloadChar(text.charCodeAt(pos))) {
+    pos++;
+    if ((pos & 0x3fff) === 0 && budget.step(16384)) yield;
+  }
+  return pos === begin ? -1 : pos;
+}
+
+export function* isAllImageValue(
+  text: string,
+  budget: CredentialScanBudget
+): Generator<void, boolean, void> {
+  let start = 0;
+  while (start < text.length && text.charCodeAt(start) <= 32) {
+    start++;
+    if ((start & 0x3fff) === 0 && budget.step(16384)) yield;
+  }
+  if (!text.startsWith(IMAGE_HEADER, start)) return false;
+  const end = yield* imageEnd(text, start, budget);
+  if (end < 0) return false;
+  for (let p = end; p < text.length; p++) {
+    if (text.charCodeAt(p) > 32) return false;
+    if ((p & 0x3fff) === 0 && budget.step(16384)) yield;
+  }
+  return true;
+}
+
+// Inline image bytes must not change during credential masking (#13462).
 function* imageDataUrlRegions(
   text: string,
   budget: CredentialScanBudget
 ): Generator<void, Array<{ start: number; end: number }>, void> {
   const regions: Array<{ start: number; end: number }> = [];
-  if (!text.includes("data:image/")) return regions;
-  // Walked by hand: a single regex exec over a header that never completes is one uninterruptible
-  // slice, which the pump cannot bound.
-  const header = "data:image/";
-  const marker = ";base64,";
   let index = 0;
-  while ((index = text.indexOf(header, index)) !== -1) {
-    let p = index + header.length;
-    while (p < text.length) {
-      const code = text.charCodeAt(p);
-      const mime =
-        (code >= 48 && code <= 57) ||
-        (code >= 65 && code <= 90) ||
-        (code >= 97 && code <= 122) ||
-        code === 46 ||
-        code === 43 ||
-        code === 45;
-      if (!mime) break;
-      p++;
-      if ((p & 0x3fff) === 0 && budget.step(16384)) yield;
-    }
-    if (!text.startsWith(marker, p)) {
-      index = index + header.length;
-      continue;
-    }
-    let q = p + marker.length;
-    const payloadStart = q;
-    while (q < text.length) {
-      const code = text.charCodeAt(q);
-      const payload =
-        (code >= 48 && code <= 57) ||
-        (code >= 65 && code <= 90) ||
-        (code >= 97 && code <= 122) ||
-        code === 43 ||
-        code === 47 ||
-        code === 61 ||
-        code === 95 ||
-        code === 45;
-      if (!payload) break;
-      q++;
-      if ((q & 0x3fff) === 0 && budget.step(16384)) yield;
-    }
-    if (q > payloadStart) regions.push({ start: index, end: q });
-    index = q;
+  while ((index = text.indexOf(IMAGE_HEADER, index)) !== -1) {
+    const end = yield* imageEnd(text, index, budget);
+    if (end > index) regions.push({ start: index, end });
+    index = end > index ? end : index + IMAGE_HEADER.length;
+    if (budget.step()) yield;
   }
   return regions;
 }
@@ -185,6 +203,8 @@ export class CredentialDetections {
   }
 }
 
+const EXACT_FIELDS = new Set(["token", "authorization"]);
+
 export function* isCredentialField(
   key: string,
   budget: CredentialScanBudget
@@ -205,7 +225,7 @@ export function* isCredentialField(
     suffix = (suffix + (c === 45 ? "_" : key[i].toLowerCase())).slice(-64);
     if (budget.step()) yield;
   }
-  return FIELD_SUFFIX.test(suffix);
+  return EXACT_FIELDS.has(suffix) || FIELD_SUFFIX.test(suffix);
 }
 
 function* isPreservedValue(
@@ -433,6 +453,7 @@ function* appendUnchangedText(
 
 type CatalogEntry = (typeof CREDENTIAL_PATTERNS)[number];
 const ranks = new Map<CredentialCategory, number>(CREDENTIAL_PATTERNS.map((p, i) => [p.name, i]));
+const NO_PATTERNS: readonly CatalogEntry[] = [];
 const byInitial = new Map<string, CatalogEntry[]>();
 for (const pattern of CREDENTIAL_PATTERNS) {
   for (const prefix of pattern.scan.prefixes) {
@@ -506,6 +527,20 @@ function* consume(
 
 const EXHAUSTED = -1;
 
+function* jwtSignatureEnd(
+  text: string,
+  begin: number,
+  start: number,
+  budget: CredentialScanBudget
+): Generator<void, number, void> {
+  let end = yield* consume(text, begin, "A-Za-z0-9_-", budget);
+  while (end > begin && !word(text[end - 1])) {
+    end--;
+    if (budget.step()) yield;
+  }
+  return end - begin >= 10 ? end : start;
+}
+
 function* jwtEnd(
   text: string,
   start: number,
@@ -513,22 +548,14 @@ function* jwtEnd(
 ): Generator<void, number, void> {
   if (word(text[start - 1])) return start;
   let p = start + 3;
-  let finalStart = p;
-  for (let part = 0; part < 3; part++) {
+  for (let part = 0; part < 2; part++) {
     const begin = p;
-    if (part === 2) finalStart = p;
     p = yield* consume(text, p, "A-Za-z0-9_-", budget);
     if (p - begin < 10) return start;
-    if (part < 2) {
-      if (text[p] !== ".") return p >= text.length ? EXHAUSTED : start;
-      p++;
-    }
+    if (text[p] !== ".") return p >= text.length ? EXHAUSTED : start;
+    p++;
   }
-  while (p > finalStart && !word(text[p - 1])) {
-    p--;
-    if (budget.step()) yield;
-  }
-  return p - finalStart >= 10 ? p : start;
+  return yield* jwtSignatureEnd(text, p, start, budget);
 }
 
 function* connectionEnd(
@@ -726,31 +753,38 @@ export function unionCredentialSpans(all: CredentialSpan[]): CredentialSpan[] {
   return union;
 }
 
-function* collectSignatureLanes(
-  text: string,
-  budget: CredentialScanBudget,
-  opaque: boolean
-): Generator<void, Map<CredentialCategory, SignatureLane>, void> {
+function startsLabel(text: string, p: number): boolean {
+  return /[A-Za-z0-9_-]/.test(text[p]) && !/[A-Za-z0-9_-]/.test(text[p - 1] ?? "");
+}
+
+function createSignatureLanes(budget: CredentialScanBudget, opaque: boolean) {
   const lanes = new Map<CredentialCategory, SignatureLane>();
-  const label = CREDENTIAL_PATTERNS.find((p) => p.name === "labelled_secret");
-  const covered = new Map<CredentialCategory, number>();
-  const state = { spans: 0 };
   for (const pattern of CREDENTIAL_PATTERNS) {
     if (opaque && !OPAQUE_PATTERN_NAMES.has(pattern.name)) continue;
     budget.dispatch();
     budget.allocate(3);
     lanes.set(pattern.name, { spans: [], index: 0 });
   }
+  return lanes;
+}
+
+function* collectSignatureLanes(
+  text: string,
+  budget: CredentialScanBudget,
+  opaque: boolean
+): Generator<void, Map<CredentialCategory, SignatureLane>, void> {
+  const lanes = createSignatureLanes(budget, opaque);
+  const label = opaque ? undefined : CREDENTIAL_PATTERNS.find((p) => p.name === "labelled_secret");
+  const covered = new Map<CredentialCategory, number>();
+  const state = { spans: 0 };
   for (let p = 0; p < text.length; p++) {
     if (budget.step()) yield;
-    const patterns = byInitial.get(text[p].toLowerCase()) ?? [];
-    const possibleLabel =
-      !opaque && label && /[A-Za-z0-9_-]/.test(text[p]) && !/[A-Za-z0-9_-]/.test(text[p - 1] ?? "");
+    const patterns = byInitial.get(text[p].toLowerCase()) ?? NO_PATTERNS;
     for (const pattern of patterns) {
       if (!lanes.has(pattern.name)) continue;
       yield* collectSignature(text, p, pattern, lanes, covered, state, budget);
     }
-    if (possibleLabel && label) {
+    if (label && startsLabel(text, p)) {
       yield* collectSignature(text, p, label, lanes, covered, state, budget);
     }
   }
