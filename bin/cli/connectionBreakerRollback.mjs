@@ -92,7 +92,10 @@ async function main([command, ...args]) {
       fs.accessSync(file, fs.constants.R_OK | fs.constants.W_OK);
       const db = new DatabaseSync(file);
       try {
-        const report = reverseConnectionBreakerKeys(db, { allowVersionPair: true });
+        const report = reverseConnectionBreakerKeys(db, {
+          allowVersionPair: true,
+          targetVersion: to,
+        });
         console.log(JSON.stringify(report));
       } finally {
         db.close();

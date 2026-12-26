@@ -3,6 +3,27 @@ import { Buffer } from "node:buffer";
 export const CONNECTION_BREAKER_MIGRATION_VERSION = "20261216152100";
 export const CONNECTION_BREAKER_MIGRATION_NAME = "connection_breaker_keys_v2";
 
+// These migrations already shipped in 3.8.56, despite their dates being later
+// than the breaker migration. An unfamiliar name at a known date is not safe.
+const SHARED_WITH_3856 = new Map([
+  ["20261216183000", "persistent_responses"],
+  ["20261217172717", "retire_logfare_provider"],
+  ["20261219020800", "usage_account_label_latest"],
+  ["20261219162617", "retire_tencent_aistudio_web"],
+  ["20261221123643", "retire_tinycms_web"],
+]);
+
+function checkLaterMigrations(db, targetVersion) {
+  const newer = db.prepare(
+    "SELECT version, name FROM main._omniroute_migrations WHERE length(version) = 14 AND version NOT GLOB '*[^0-9]*' AND version > ?"
+  );
+  for (const { version, name } of newer.iterate(CONNECTION_BREAKER_MIGRATION_VERSION)) {
+    if (targetVersion !== "3.8.56" || SHARED_WITH_3856.get(version) !== name) {
+      throw new Error("Database contains a later migration outside the rollback boundary");
+    }
+  }
+}
+
 const PREFIX = "v2:conn:";
 const CODEC = `${PREFIX}u16:`;
 const LEGACY_SEPARATOR = "::conn::";
@@ -105,7 +126,7 @@ function planReverse(db, marker) {
  * are stopped. The caller must verify the source and target artifacts, take a
  * snapshot, and open the existing database without creating a replacement.
  */
-export function reverseConnectionBreakerKeys(db, { allowVersionPair } = {}) {
+export function reverseConnectionBreakerKeys(db, { allowVersionPair, targetVersion } = {}) {
   if (allowVersionPair !== true)
     throw new Error("Unverified circuit-breaker rollback version pair");
 
@@ -122,12 +143,7 @@ export function reverseConnectionBreakerKeys(db, { allowVersionPair } = {}) {
       throw new Error("Unexpected circuit-breaker migration ledger marker");
     }
     const marker = versions.length === 1;
-    const newer = db.prepare(
-      "SELECT 1 FROM main._omniroute_migrations WHERE length(version) = 14 AND version NOT GLOB '*[^0-9]*' AND version > ? LIMIT 1"
-    );
-    if (newer.get(CONNECTION_BREAKER_MIGRATION_VERSION)) {
-      throw new Error("Database contains a later migration outside the rollback boundary");
-    }
+    checkLaterMigrations(db, targetVersion);
     const plan = planReverse(db, marker);
     const rename = db.prepare("UPDATE main.domain_circuit_breakers SET name = ? WHERE name = ?");
     for (const { name, legacy } of plan) {

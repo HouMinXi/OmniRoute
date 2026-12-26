@@ -303,6 +303,24 @@ for (const method of ["npm", "docker"]) {
   });
 }
 
+test("the CLI accepts the migration ledger already present in 3.8.56", (t) => {
+  const f = fixture(t, false);
+  const db = new DatabaseSync(f.filename);
+  try {
+    db.prepare("INSERT INTO _omniroute_migrations VALUES (?,?)").run(
+      "20261216183000",
+      "persistent_responses"
+    );
+  } finally {
+    db.close();
+  }
+  const result = spawnSync(process.execPath, [tool, "reverse", f.filename, "3.8.57", "3.8.56"], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readBack(f), [[[oldKey, "OPEN"]], 1]);
+});
+
 test("snapshot contains committed SQLite WAL state without modifying the source", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omni-rollback-snapshot-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

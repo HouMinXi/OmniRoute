@@ -20,9 +20,9 @@ Supports the adjacent previous stable release across the connection-breaker migr
 For npm, --data-dir must match the single managed PM2 instance's absolute DATA_DIR.
 Docker uses the verified production Compose service and data volume.
 
-Rolls OmniRoute back to <version> (e.g. 3.8.35 or v3.8.35). With no version,
-picks the highest published release below the current package.json version.
-Auto-detects npm vs docker deployment; override with --method.
+For example, from 3.8.57 specify 3.8.56 or v3.8.56. Without a version,
+the script selects the highest published stable version below package.json.
+It refuses a non-adjacent target. Use --method to override detection.
 EOF
 }
 

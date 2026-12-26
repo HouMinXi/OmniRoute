@@ -42,7 +42,7 @@ function state(db) {
   };
 }
 
-const verified = { allowVersionPair: true };
+const verified = { allowVersionPair: true, targetVersion: "3.8.56" };
 
 test("reverse converts current v2 OPEN and exact metadata; one-time marker clears with it", (t) => {
   const db = fixture(t);
@@ -156,6 +156,42 @@ test("a SQLite error while clearing the ledger rolls back already-run renames", 
   `);
   const before = state(db);
   assert.throws(() => reverseConnectionBreakerKeys(db, verified), /forced ledger failure/);
+  assert.deepEqual(state(db), before);
+});
+
+test("rollback retains the newer ledger rows shared by both adjacent releases", (t) => {
+  const db = fixture(t);
+  const shared = [
+    ["20261216183000", "persistent_responses"],
+    ["20261217172717", "retire_logfare_provider"],
+    ["20261219020800", "usage_account_label_latest"],
+    ["20261219162617", "retire_tencent_aistudio_web"],
+    ["20261221123643", "retire_tinycms_web"],
+  ];
+  const insert = db.prepare("INSERT INTO _omniroute_migrations VALUES (?, ?)");
+  for (const pair of shared) insert.run(...pair);
+  add(db, key("openai", "loaded"));
+  const before = state(db);
+  assert.throws(
+    () => reverseConnectionBreakerKeys(db, { ...verified, targetVersion: "3.8.55" }),
+    /later migration/
+  );
+  assert.deepEqual(state(db), before);
+  reverseConnectionBreakerKeys(db, verified);
+  const after = state(db);
+  assert.deepEqual(
+    after.ledger.map((row) => [row.version, row.name]),
+    shared
+  );
+  assert.equal(after.rows[0].name, "openai::conn::loaded");
+  assert.equal(after.rows[0].state, "OPEN");
+});
+
+test("a different migration at a shared timestamp must still block rollback", (t) => {
+  const db = fixture(t);
+  db.prepare("INSERT INTO _omniroute_migrations VALUES ('20261216183000', 'different')").run();
+  const before = state(db);
+  assert.throws(() => reverseConnectionBreakerKeys(db, verified), /later migration/);
   assert.deepEqual(state(db), before);
 });
 

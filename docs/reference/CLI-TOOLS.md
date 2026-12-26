@@ -818,8 +818,9 @@ omniroute providers remove <id|name> --yes
 the active local or remote context. Credential input should use
 `--credential-stdin` or `--credential-env`; `--dry-run --json` reports only
 redacted presence/shape. `providers available` reads the OmniRoute catalog;
-`providers list/test/test-all/validate` retain their local SQLite behavior and
-do not require the server to be running.
+`providers list/test/test-all/validate` read this machine's database and do not
+require the server to be running. For a remote server, see
+[Commands that stay on your machine](../guides/REMOTE-MODE.md#commands-that-stay-on-your-machine).
 
 For a custom OpenAI-compatible or Anthropic-compatible node, attach credentials to
 the node ID returned by `omniroute nodes add`, using `omniroute keys add "$NODE_ID" --stdin`.
@@ -925,14 +926,14 @@ omniroute completion                   # Generate shell completion
 Ready-to-paste examples with a tokenized OmniRoute URL:
 
 ```txt
-Token example: sk-a3ab3c080beaee3a-69f4a4-070d71af
+Token example: sk-your-omniroute-api-key
 
 Standard OpenAI base: http://localhost:20128/v1
-VS Code models: http://localhost:20128/api/v1/vscode/sk-a3ab3c080beaee3a-69f4a4-070d71af/models
-VS Code chat: http://localhost:20128/api/v1/vscode/sk-a3ab3c080beaee3a-69f4a4-070d71af/chat/completions
-VS Code responses: http://localhost:20128/api/v1/vscode/sk-a3ab3c080beaee3a-69f4a4-070d71af/responses
-Ollama tags: http://localhost:20128/api/v1/vscode/sk-a3ab3c080beaee3a-69f4a4-070d71af/api/tags
-Ollama chat: http://localhost:20128/api/v1/vscode/sk-a3ab3c080beaee3a-69f4a4-070d71af/api/chat
+VS Code models: http://localhost:20128/api/v1/vscode/sk-your-omniroute-api-key/models
+VS Code chat: http://localhost:20128/api/v1/vscode/sk-your-omniroute-api-key/chat/completions
+VS Code responses: http://localhost:20128/api/v1/vscode/sk-your-omniroute-api-key/responses
+Ollama tags: http://localhost:20128/api/v1/vscode/sk-your-omniroute-api-key/api/tags
+Ollama chat: http://localhost:20128/api/v1/vscode/sk-your-omniroute-api-key/api/chat
 ```
 
 ---
