@@ -30,9 +30,9 @@ describe("strong credential token scan", () => {
     // The glued form exists for free text; an identifier ending in "sk-" is a name.
     assert.equal(containsStandaloneCredentialToken("projsk-AbCdEfGhIjKl"), false);
     assert.equal(containsStandaloneCredentialToken("multitask-runner-2026"), false);
-    assert.equal(containsStandaloneCredentialToken("glpat-ABCDEFGHIJKLMNOPQRST"), true);
+    assert.equal(containsStandaloneCredentialToken("glpat-" + "a".repeat(20)), true);
     assert.equal(containsStandaloneCredentialToken("github_pat_0123456789abcdefghij"), true);
-    assert.equal(containsStandaloneCredentialToken("sk_live_0123456789abcdef"), true);
+    assert.equal(containsStandaloneCredentialToken("sk_live_" + "c".repeat(16)), true);
     // The free-text recogniser keeps the glued behaviour unchanged.
     assert.equal(containsStrongCredentialToken("projsk-AbCdEfGhIjKl"), true);
   });

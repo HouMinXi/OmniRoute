@@ -293,9 +293,7 @@ test("a provider rename between lock and release still reactivates the same acco
     reactivate: true,
     actor,
   });
-  assert.deepEqual(result.members, [
-    { connectionId: "renamed-account", outcome: "reactivated" },
-  ]);
+  assert.deepEqual(result.members, [{ connectionId: "renamed-account", outcome: "reactivated" }]);
   assert.equal(active("renamed-account"), 1);
 });
 
@@ -391,7 +389,7 @@ test("a breaker name two connections could spell is retained and counted", () =>
   connection("x::conn::y", "https://relay.example/v1", 1, "a");
   connection("y", "https://relay.example/v1", 1, "a::conn::x");
   const lock = quarantineConnection({ connectionId: "x::conn::y", reason: "Hold", actor });
-  const name = connectionCircuitBreakerName("a", "x::conn::y");
+  const name = "a::conn::x::conn::y";
   getDbInstance()
     .prepare("INSERT INTO domain_circuit_breakers (name, state) VALUES (?, 'OPEN')")
     .run(name);
@@ -403,7 +401,31 @@ test("a breaker name two connections could spell is retained and counted", () =>
   });
   assert.equal(result.retainedLegacyRows, 1);
   assert.ok(
-    getDbInstance().prepare("SELECT 1 AS present FROM domain_circuit_breakers WHERE name = ?").get(name)
+    getDbInstance()
+      .prepare("SELECT 1 AS present FROM domain_circuit_breakers WHERE name = ?")
+      .get(name)
+  );
+});
+
+test("unlock retains a connection key also used as a provider name", () => {
+  connection("owner", "https://relay.example/v1");
+  const name = connectionCircuitBreakerName("openai", "owner");
+  connection("other", "https://other.example/v1", 1, name);
+  const lock = quarantineConnection({ connectionId: "owner", reason: "Hold", actor });
+  const db = getDbInstance();
+  db.prepare("INSERT INTO domain_circuit_breakers (name, state) VALUES (?, 'OPEN')").run(name);
+  const result = unlockQuarantine({
+    origin: lock.origin,
+    incidentId: lock.incidentId,
+    reason: "Release",
+    actor,
+  });
+  assert.equal(result.retainedLegacyRows, 1);
+  assert.equal(
+    db
+      .prepare<{ state: string }>("SELECT state FROM domain_circuit_breakers WHERE name = ?")
+      .get(name)?.state,
+    "OPEN"
   );
 });
 
@@ -867,15 +889,15 @@ test("an audit actor cannot carry a presented credential", () => {
     "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
     "xoxb-123456789012-abcdefghij",
     "xoxs-123456789012-abcdefghij",
-    "glpat-ABCDEFGHIJKLMNOPQRST",
-    "ghp_zyxwvutsrqponmlkjihgfedcba9876543210",
-    "sk_live_0123456789abcdef",
+    "glpat-" + "a".repeat(20),
+    "ghp_" + "b".repeat(36),
+    "sk_live_" + "c".repeat(16),
     "AKIAIOSFODNN7EXAMPLE",
     "github_pat_0123456789abcdefghijklmnopqrstuvwxyz",
     "AIzaSyD-abcdefghijklmnopqrstuvwxyz12345",
     "AIzaSyE-abcdefghijklmnopqrstuvwxyz67890",
     "hf_0123456789abcdefghijklmnopqrstuvwx",
-    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+    ["eyJ" + "x".repeat(17), "y".repeat(50), "z".repeat(20)].join("."),
   ];
   // Both actor kinds, so a guard that only checks the key-bearing kind fails here.
   for (const [index, id] of credentials.entries()) {
@@ -886,8 +908,7 @@ test("an audit actor cannot carry a presented credential", () => {
           reason: "Hold",
           actor: { kind: index % 2 === 0 ? "api_key" : "internal_service", id },
         }),
-      (error: unknown) =>
-        error instanceof QuarantineInputError && error.code === "invalid_input"
+      (error: unknown) => error instanceof QuarantineInputError && error.code === "invalid_input"
     );
   }
   assert.equal(active("observed-actor"), 1);
@@ -1097,7 +1118,9 @@ for (const entry of ["update", "dedup"]) {
     try {
       const written =
         entry === "update"
-          ? await updateProviderConnection(connectionId, { displayName: "Persisted without ledger" })
+          ? await updateProviderConnection(connectionId, {
+              displayName: "Persisted without ledger",
+            })
           : await createProviderConnection({
               provider: "openai",
               authType: "apikey",
@@ -1326,11 +1349,19 @@ test("unlock keeps an unattributable legacy row, counts it and still releases th
   });
   assert.equal(result.retainedLegacyRows, 1);
   assert.equal(
-    db.prepare("SELECT state FROM domain_circuit_breakers WHERE name = ?").get(legacy)?.state,
+    db
+      .prepare<{ state: string }>("SELECT state FROM domain_circuit_breakers WHERE name = ?")
+      .get(legacy)?.state,
     "OPEN"
   );
-  assert.equal(db.prepare("SELECT count(*) AS n FROM security_connection_locks").get()?.n, 0);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM security_origin_locks").get()?.n, 0);
+  assert.equal(
+    db.prepare<{ n: number }>("SELECT count(*) AS n FROM security_connection_locks").get()?.n,
+    0
+  );
+  assert.equal(
+    db.prepare<{ n: number }>("SELECT count(*) AS n FROM security_origin_locks").get()?.n,
+    0
+  );
   assert.deepEqual(
     db.prepare("SELECT retained_legacy_rows AS n FROM security_quarantine_audit").all(),
     [{ n: 1 }]
@@ -1339,7 +1370,10 @@ test("unlock keeps an unattributable legacy row, counts it and still releases th
     result.members.map((member) => member.outcome),
     ["missing", "missing"]
   );
-  assert.equal(db.prepare("SELECT count(*) AS n FROM security_quarantine_audit").get()?.n, 1);
+  assert.equal(
+    db.prepare<{ n: number }>("SELECT count(*) AS n FROM security_quarantine_audit").get()?.n,
+    1
+  );
 });
 
 test("a legacy row with no mapping is neither counted nor touched", () => {
@@ -1371,7 +1405,9 @@ test("a legacy row with no mapping is neither counted nor touched", () => {
     { name: "v2:conn:!!:??" },
   ]);
   assert.equal(
-    db.prepare("SELECT retained_legacy_rows AS n FROM security_quarantine_audit").get()?.n,
+    db
+      .prepare<{ n: number }>("SELECT retained_legacy_rows AS n FROM security_quarantine_audit")
+      .get()?.n,
     0
   );
 });
@@ -1396,10 +1432,18 @@ test("colliding members with no legacy row retain nothing", () => {
     actor,
   });
   assert.equal(result.retainedLegacyRows, 0);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM domain_circuit_breakers").get()?.n, 0);
   assert.equal(
-    db.prepare("SELECT retained_legacy_rows AS n FROM security_quarantine_audit").get()?.n,
+    db.prepare<{ n: number }>("SELECT count(*) AS n FROM domain_circuit_breakers").get()?.n,
     0
   );
-  assert.equal(db.prepare("SELECT count(*) AS n FROM security_quarantine_audit").get()?.n, 1);
+  assert.equal(
+    db
+      .prepare<{ n: number }>("SELECT retained_legacy_rows AS n FROM security_quarantine_audit")
+      .get()?.n,
+    0
+  );
+  assert.equal(
+    db.prepare<{ n: number }>("SELECT count(*) AS n FROM security_quarantine_audit").get()?.n,
+    1
+  );
 });

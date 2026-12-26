@@ -27,7 +27,7 @@ import {
 } from "./securityQuarantineStorage";
 import { normalizeQuarantineOrigin } from "./securityQuarantineOrigin";
 import { connectionCircuitBreakerName } from "@omniroute/open-sse/services/connectionCircuitBreaker.ts";
-import { resolveProviderId } from "@/shared/constants/providers";
+import { getProviderById, resolveProviderId } from "@/shared/constants/providers";
 import { forgetCircuitBreaker } from "@/shared/utils/circuitBreaker";
 import { isOperatorDisabled } from "@/lib/providers/operatorDisable";
 
@@ -181,13 +181,30 @@ function readLockedMembers(db: QuarantineDb, origin: string): LockedMember[] {
     );
 }
 
+function isProviderBreakerName(db: QuarantineDb, name: string): boolean {
+  return Boolean(
+    getProviderById(name) ||
+    db.prepare("SELECT 1 FROM provider_nodes WHERE id = ?").get(name) ||
+    db.prepare("SELECT 1 FROM provider_connections WHERE provider = ? LIMIT 1").get(name)
+  );
+}
+
 /**
  * Connections whose provider and id spell this stored breaker name. A name is
  * ambiguous whenever the id itself contains the separator, so ownership has to be
  * decided from the rows that exist, never from the members of one incident.
  */
-function breakerNameSpellers(db: QuarantineDb, name: string): string[] {
+function breakerNameSpellers(db: QuarantineDb, name: string, member: LockedMember): string[] {
+  if (isProviderBreakerName(db, name)) return [];
   const byConnection = db.prepare("SELECT provider FROM provider_connections WHERE id = ?");
+  // Only legacy keys have a separator. Verify a packed key against the live
+  // connection and the runtime writer instead of decoding it a second way.
+  if (!name.includes("::conn::")) {
+    const id = member.connection_id;
+    const row = byConnection.get(id) as { provider?: unknown } | undefined;
+    if (!row || typeof row.provider !== "string") return [];
+    return connectionCircuitBreakerName(row.provider, id) === name ? [id] : [];
+  }
   const spellers: string[] = [];
   const separator = "::conn::";
   for (let at = name.indexOf(separator); at >= 0; at = name.indexOf(separator, at + 1)) {
@@ -223,13 +240,14 @@ function clearBreakerRows(
     // considered next to the canonical one; a row only one member can own is cleared.
     const names = new Set([
       connectionCircuitBreakerName(member.provider_at_lock, member.connection_id),
+      `${resolveProviderId(member.provider_at_lock)}${separator}${member.connection_id}`,
       `${member.provider_at_lock}${separator}${member.connection_id}`,
     ]);
     for (const name of names) {
       if (seen.has(name)) continue;
       seen.add(name);
       if (!present.get(name)) continue;
-      const spellers = breakerNameSpellers(db, name);
+      const spellers = breakerNameSpellers(db, name, member);
       // Only our own member, and nobody else, may have written this name.
       if (spellers.length === 1 && spellers[0] === member.connection_id) {
         clearExact.run(name);
