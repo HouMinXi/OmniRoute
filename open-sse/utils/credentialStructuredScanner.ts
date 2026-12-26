@@ -380,7 +380,12 @@ function jsonSeparator(c: string, cursor: JsonCursor): void {
 function rememberJsonType(frame: JsonFrame, value: string): void {
   if (frame.key !== "type") return;
   frame.mediaType.value =
-    MEDIA_TYPES.has(value) || value === "document" || value === "base64" ? value : "";
+    MEDIA_TYPES.has(value) ||
+    value === "document" ||
+    value === "base64" ||
+    value === "redacted_thinking"
+      ? value
+      : "";
   if (value === "object") frame.objectType = true;
 }
 
@@ -407,7 +412,11 @@ function* jsonStringValue(
   const skip = cursor.discoverMedia || frame.opaque || OPAQUE_KEYS.has(frame.key);
   const explicit = !skip && (yield* isCredentialField(frame.key, budget));
   const invalid = !token.closed || !token.valid;
-  if (explicit && invalid) throw new CredentialProtectionFailure();
+  if (explicit && invalid) {
+    // With a broken value there is no reliable closing delimiter.
+    budget.allocate(5);
+    cursor.edits.push({ start: token.start, end: text.length, type: "secret", kind: "explicit" });
+  }
   if (invalid) return false;
   rememberJsonType(frame, token.value);
   const spans = skip ? [] : yield* valueSpans(token.value, frame.key, explicit, budget);
@@ -735,7 +744,15 @@ const RESPONSE_KEYS = new Set([
   "last_error",
 ]);
 const DATA_KEYS = new Set(["arguments", "args", "input", "output", "result", "response"]);
-const CONTENT_KEYS = new Set(["content", "parts", "text", "input_text", "output_text", "thinking"]);
+const CONTENT_KEYS = new Set([
+  "content",
+  "parts",
+  "text",
+  "input_text",
+  "output_text",
+  "thinking",
+  "reasoning_content",
+]);
 const MEDIA_TYPES = new Set([
   "image",
   "image_url",
@@ -751,6 +768,7 @@ const MEDIA_TYPES = new Set([
 const MEDIA_VALUE_KEYS = new Set(["source", "data", "url", "file_id", "file_data"]);
 
 function opaqueMediaValue(type: unknown, key: string, sourceType?: unknown): boolean {
+  if (type === "redacted_thinking") return key === "data";
   return (
     MEDIA_VALUE_KEYS.has(key) &&
     ((typeof type === "string" && MEDIA_TYPES.has(type)) ||

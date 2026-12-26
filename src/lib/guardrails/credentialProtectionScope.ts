@@ -55,8 +55,7 @@ export async function resolveCredentialPolicyFrom(
   try {
     settings = await readSettings();
   } catch {
-    // The feature is off unless it was explicitly turned on; a store that cannot answer is
-    // not a reason to refuse the request.
+    console.warn("[credential-protection] settings unavailable; using the disabled default");
     return { enabled: false, source: "default" };
   }
   const raw = settings.credentialRedactionEnabled;
@@ -193,14 +192,34 @@ export async function protectInitialCredentialBody(
  * ran, so this pass counts as derived content and leaves the initial counts alone. A caller that
  * does not expand simply gets the body back unchanged.
  */
-export async function expandAndRescanCredentialBody<T>(
+export async function expandAndRescanCredentialBody<T extends { messages?: unknown[] }>(
   body: T,
   signal: AbortSignal | null,
   expand: (body: T) => T | Response
 ): Promise<T | Response> {
   const expanded = expand(body);
-  if (expanded instanceof Response) return expanded;
-  return (await protectDerivedCredentialBody(expanded, signal)) as T;
+  if (expanded instanceof Response || expanded === body) return expanded;
+  const messages = expanded.messages;
+  if (!Array.isArray(messages) || !currentState().policy.enabled) return expanded;
+  // The expander preserves the identity of untouched messages. Scan the
+  // replacements in one batch, without revisiting tools or metadata.
+  const inserted: unknown[] = [];
+  const indexes: number[] = [];
+  for (const [index, message] of messages.entries()) {
+    if (message === body.messages?.[index]) continue;
+    inserted.push(message);
+    indexes.push(index);
+  }
+  if (!inserted.length) return expanded;
+  const scanned = await protectDerivedCredentialBody(inserted, signal);
+  if (scanned === inserted) return expanded;
+  if (!Array.isArray(scanned) || scanned.length !== indexes.length)
+    throw new CredentialProtectionFailure();
+  const copy = messages.slice();
+  indexes.forEach((index, offset) => {
+    copy[index] = scanned[offset];
+  });
+  return { ...expanded, messages: copy };
 }
 
 /**
@@ -222,9 +241,8 @@ export async function scanExposedSnapshot<T extends { body?: unknown; effectiveI
 /**
  * Scan a body that is about to be written to a log. Inside a request scope this follows the same
  * switch as the request scan: a policy that resolved off keeps the body, so the log and the
- * request agree. Outside a scope the scan still runs, because that log was written somewhere the
- * request never established one. A scan that fails returns null rather than the body: the log row
- * is still written, only its body is omitted.
+ * request agree. Outside a scope, resolve the same setting before scanning. If a scan fails,
+ * keep the log row but omit its body.
  */
 
 export async function protectLoggedCredentialBody(
@@ -232,16 +250,13 @@ export async function protectLoggedCredentialBody(
   scan: typeof protectCredentialContent = protectCredentialContent
 ): Promise<unknown> {
   if (body === null || body === undefined) return body;
-  // Honour the same switch as the request scan. A scope that resolved the policy off means the
-  // operator disabled redaction, so the log keeps the body as the request did. No scope means
-  // this log is written somewhere the request never established one, and the scan still runs.
-  const state = storage.getStore();
-  if (state && !state.policy.enabled) return body;
+  const policy = storage.getStore()?.policy ?? (await resolveCredentialPolicy());
+  if (!policy.enabled) return body;
   try {
     const result = await scan(body, { signal: null, carrier: "text" });
     return result.value;
-  } catch (error) {
-    console.warn("[credential-protection] log body omitted: scan failed", error);
+  } catch {
+    console.warn("[credential-protection] log body omitted: scan failed");
     return null;
   }
 }

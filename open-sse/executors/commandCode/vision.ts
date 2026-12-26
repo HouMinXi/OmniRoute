@@ -1,4 +1,7 @@
-import { getResolvedModelCapabilities, isVisionModelId } from "../../services/modelCapabilities.ts";
+import {
+  getResolvedModelCapabilities,
+  isVisionModelId,
+} from "../../services/modelCapabilities.ts";
 import { REGISTRY } from "../../config/providerRegistry.ts";
 
 type JsonRecord = Record<string, unknown>;

@@ -84,14 +84,8 @@ test(
     );
     assert.equal(lastPayload.type, "response.failed");
     assert.equal(typeof lastPayload.sequence_number, "number");
-    assert.equal(
-      (lastPayload.response as { error?: { message?: string } })?.error?.message,
-      'Unknown name "encrypted" ... Cannot find field.'
-    );
-    assert.equal(
-      (lastPayload.response as { error?: { code?: string } })?.error?.code,
-      "bad_request"
-    );
+    assert.equal((lastPayload.response as { error?: { message?: string } })?.error?.message, 'Unknown name "encrypted" ... Cannot find field.');
+    assert.equal((lastPayload.response as { error?: { code?: string } })?.error?.code, "bad_request");
   }
 );
 
@@ -119,10 +113,8 @@ test(
     assert.equal(lastPayload.type, "response.failed");
     assert.equal(typeof lastPayload.sequence_number, "number");
     assert.ok(
-      typeof (lastPayload.response as { error?: { message?: string } })?.error?.message ===
-        "string" &&
-        ((lastPayload.response as { error?: { message?: string } })?.error?.message || "").length >
-          0
+    typeof (lastPayload.response as { error?: { message?: string } })?.error?.message === "string" &&
+    ((lastPayload.response as { error?: { message?: string } })?.error?.message || "").length > 0,
     );
   }
 );

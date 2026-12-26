@@ -558,11 +558,12 @@ test("a scan is billed CPU time, not wall time it was preempted for", async (t) 
     tick += 1;
     return realNow() + tick * 20_000;
   });
-  const input = 'password="sk-live-1234567890abcdef"\n'.repeat(500);
+  const sample = "abc123".repeat(4);
+  const input = `password="${sample}"\n`.repeat(500);
   const result = await protectCredentialContent(input, { ...options, carrier: "text" });
   assert.equal(result.modified, true);
   assert.ok(result.value.includes("[REDACTED:"), "scan still redacted");
-  assert.ok(!result.value.includes("sk-live-1234567890abcdef"), "no key left in clear");
+  assert.ok(!result.value.includes(sample), "no key left in clear");
 });
 
 test("each pump slice is charged what it ran, not zero", async (t) => {

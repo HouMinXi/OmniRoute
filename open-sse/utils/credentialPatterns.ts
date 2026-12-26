@@ -278,10 +278,9 @@ export const CREDENTIAL_PATTERNS = [
         "amqp://",
       ],
     },
-    // The authority ends at a path, a query or a fragment, so a colon and an at-sign in the query
-    // of a URL with no userinfo are not read as credentials.
-    regex:
-      /(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|redis|amqp):\/\/[^:/@?#\s"']+:[^:/@?#\s"']+@/g,
+    // A query or fragment before the first colon is not userinfo. After
+    // the colon, keep matching a password pasted without percent encoding.
+    regex: /(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|redis|amqp):\/\/[^:/@?#\s"']+:[^:/@\s"']+@/g,
     replacement: "[REDACTED:connection_string]",
   },
   {

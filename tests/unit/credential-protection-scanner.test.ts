@@ -96,24 +96,86 @@ for (const value of [
   });
 }
 
-for (const [name, input] of [
-  ["missing closing quote", 'password="unterminated'],
-  ["trailing literal", 'password="done" literal-tail'],
-  ["adjacent hash is not a comment", 'password="done"#tail'],
-  ["unterminated marker", "password='[REDACTED:secret]"],
+for (const [input, expected] of [
+  ['password="unterminated', 'password="' + marker],
+  ['password="done" literal-tail', 'password="' + marker + '" literal-tail'],
+  ['password="done"#tail', 'password="' + marker + '"#tail'],
+  ["password='[REDACTED:secret]", "password='[REDACTED:secret]"],
+  ['api_key="x",', 'api_key="' + marker + '",'],
+  ['password = "abc";', 'password = "' + marker + '";'],
+  ["password = value,", "password = " + marker + ","],
+  ["password = None", "password = None"],
+  ['api_key = os.environ["KEY"]', 'api_key = os.environ["KEY"]'],
+  ...[
+    'getenv("db")',
+    'os.getenv("KEY")',
+    "process.env.DB_PASSWORD",
+    'readSecretFromEnvironment("DB")',
+  ].map((expression) => {
+    const line = "password = " + expression;
+    return [line, line];
+  }),
 ]) {
-  test(`rejects unsafe explicit assignment without returning content: ${name}`, async () => {
-    await assert.rejects(protectCredentialContent(input, options), (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assert.equal(error.name, "CredentialProtectionFailure");
-      assert.equal(error.message, "Credential protection could not complete");
-      assert.equal(Reflect.get(error, "code"), "credential_redaction_failed");
-      assert.equal(Object.hasOwn(error, "cause"), false);
-      assert.equal(String(error).includes(input.slice(input.indexOf("=") + 1)), false);
-      return true;
-    });
+  test(`assignment preserves surrounding code: ${input}`, async () => {
+    const result = await protectCredentialContent(input, options);
+    assert.equal(result.value, expected);
   });
 }
+
+test("credential fields in truncated or invalid JSON mask the remaining text", async () => {
+  for (const suffix of ["short", 'bad\\q", "tail":1}', 'line\nbreak"}']) {
+    const prefix = '{"api_key":"';
+    assert.equal((await protectCredentialContent(prefix + suffix, options)).value, prefix + marker);
+  }
+});
+
+test("reasoning text is scanned without changing opaque provider data", async () => {
+  const payload = 'password="x"';
+  const blocks = [
+    { type: "redacted_thinking", data: payload },
+    { type: "reasoning", encrypted_content: payload },
+  ];
+  for (const carrier of ["request", "text"] as const) {
+    const request = { messages: [{ reasoning_content: payload, content: blocks }] };
+    const result = await protectCredentialContent(request, { ...options, carrier });
+    assert.deepEqual(result.value, {
+      messages: [{ reasoning_content: 'password="' + marker + '"', content: blocks }],
+    });
+  }
+  const encoded = JSON.stringify([{ data: payload, type: "redacted_thinking" }]);
+  assert.equal((await protectCredentialContent(encoded, options)).value, encoded);
+});
+
+test("header values stop at a closing quote but not a scan window", async () => {
+  const basic = '"Authorization: Basic ' + "dXNlcjp0ZXN0MQ==" + '" then "next"';
+  const masked = (await protectCredentialContent(basic, options)).value;
+  assert.match(
+    String(masked),
+    /^"Authorization: (?:Basic )?\[REDACTED:auth_header\]" then "next"$/
+  );
+  const list = 'Authorization: Digest username="' + "a".repeat(640) + '", nonce="tail"';
+  assert.equal(
+    (await protectCredentialContent(list, options)).value,
+    "Authorization: [REDACTED:auth_header]"
+  );
+  const many =
+    "Authorization: Digest " + Array.from({ length: 52 }, (_, i) => "k" + i + "=v").join(", ");
+  assert.equal(
+    (await protectCredentialContent(many, options)).value,
+    "Authorization: [REDACTED:auth_header]"
+  );
+});
+
+test("a query or fragment character in a password stays inside the masked authority", async () => {
+  const pattern = CREDENTIAL_PATTERNS.find((p) => p.name === "connection_string");
+  assert.ok(pattern);
+  for (const separator of ["?", "#"]) {
+    const input = "postgres" + "://user:test" + separator + "more" + "@host/db";
+    const expected = "[REDACTED:connection_string]host/db";
+    assert.equal(input.replace(pattern.regex, pattern.replacement), expected);
+    assert.equal((await protectCredentialContent(input, options)).value, expected);
+  }
+});
 
 test("does not broaden short literals into arbitrary source expressions", async () => {
   const input = 'const password = "x";\ncheck(password);\npasswordHint=x\nmypassword=x';
@@ -514,9 +576,11 @@ test("malformed JSON falls back only when its complete value span is safe", asyn
     (await protectCredentialContent(identified, options)).value,
     `{"password":"${marker}", broken}`
   );
-  await assert.rejects(protectCredentialContent('{"password":"unterminated', options), {
-    message: "Credential protection could not complete",
-  });
+  const prefix = '{"password":"';
+  assert.equal(
+    (await protectCredentialContent(prefix + "unterminated", options)).value,
+    prefix + marker
+  );
 });
 
 test("decodes signature escapes without normalizing unrelated JSON tokens", async () => {
@@ -835,6 +899,7 @@ test("a schema declaration does not exempt the credential field beside it", asyn
   // key verbatim in the body that gets persisted.
   const body = JSON.stringify({ type: "object", properties: { a: 1 }, api_key: key });
   const text = await protectCredentialContent(body, options);
+  assert.ok(typeof text.value === "string");
   assert.equal(text.value.includes(key), false, "text path leaks the key");
   assert.deepEqual(text.detections, [{ type: "openai", count: 1 }]);
 
@@ -1140,7 +1205,7 @@ test("the prose header lane masks a parameter-form credential and leaves a sente
       "Authorization: [REDACTED:auth_header]",
     ],
     [
-      "Authorization: OAuth oauth_consumer_key=abcdef123456, oauth_token=zyxw987654321",
+      "Authorization: OAuth oauth_consumer_key=example1, oauth_token=example2",
       "Authorization: [REDACTED:auth_header]",
     ],
     [

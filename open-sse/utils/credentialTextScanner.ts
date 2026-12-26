@@ -160,6 +160,11 @@ function identifier(c: string): boolean {
   return /[A-Za-z0-9_]/.test(c ?? "");
 }
 
+function assignmentMaskStart(key: string, value: string, unquoted: boolean): number | null {
+  if (unquoted && isSourceExpression(value)) return null;
+  return explicitMaskStart(key, value);
+}
+
 function* assignment(
   text: string,
   start: number,
@@ -187,7 +192,7 @@ function* assignment(
   const { valueStart, valueEnd } = yield* assignmentBounds(text, p, end, budget);
   // An authorization value keeps its scheme word, and a value that is not shaped like a credential
   // is left to the signature lane rather than rewritten.
-  const maskStart = explicitMaskStart(key, text.slice(valueStart, valueEnd));
+  const maskStart = assignmentMaskStart(key, text.slice(valueStart, valueEnd), valueStart === p);
   if (maskStart === null) return null;
   const from = valueStart + maskStart;
   const preserved = yield* isPreservedValue(text, from, valueEnd, budget);
@@ -251,12 +256,18 @@ function* quotedAssignmentBounds(
     }
     if (text[p] === quote) break;
   }
-  if (p >= end) throw new CredentialProtectionFailure();
-  const valueEnd = p++;
-  const closing = p;
-  p = yield* scanWhile(text, p, end, horizontal, budget);
-  if (p < end && !(p > closing && text[p] === "#")) throw new CredentialProtectionFailure();
-  return { valueStart: start, valueEnd };
+  return { valueStart: start, valueEnd: Math.min(p, end) };
+}
+
+// An expression refers to a value rather than supplying a literal. The
+// signature pass still checks the text, including any arguments in a call.
+function isSourceExpression(value: string): boolean {
+  if (/^(?:None|null|undefined|true|false|True|False)$/.test(value)) return true;
+  const prefix = value.slice(0, 256);
+  return (
+    /^process\.env\.[A-Za-z_$][\w$]*$/.test(value) ||
+    /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*(?:\(|\[)/.test(prefix)
+  );
 }
 
 function* unquotedAssignmentBounds(
@@ -266,19 +277,18 @@ function* unquotedAssignmentBounds(
   budget: CredentialScanBudget
 ): Generator<void, AssignmentBounds, void> {
   let valueEnd = end;
-  let escaped = false;
   for (let p = start; p < end; p++) {
     if (budget.step()) yield;
-    if (!escaped && text[p] === "#" && p > start && horizontal(text[p - 1])) {
+    if (text[p] === "#" && p > start && horizontal(text[p - 1])) {
       valueEnd = p;
       break;
     }
-    escaped = !escaped && text[p] === "\\";
   }
   while (valueEnd > start && horizontal(text[valueEnd - 1])) {
     valueEnd--;
     if (budget.step()) yield;
   }
+  if (text[valueEnd - 1] === "," || text[valueEnd - 1] === ";") valueEnd--;
   return { valueStart: start, valueEnd };
 }
 
@@ -451,9 +461,10 @@ function* connectionEnd(
   let p = start + prefix.length;
   for (const separator of [":", "@"]) {
     const begin = p;
-    // The authority ends at a path, a query or a fragment. Without `?`/`#` a colon and an
-    // at-sign in the query of a URL with no userinfo would be read as credentials.
-    while (p < text.length && !/[:/@?#\s"']/.test(text[p])) {
+    // A query before the colon rules out userinfo. Pasted passwords
+    // sometimes contain a literal question mark or hash.
+    const boundary = separator === ":" ? /[:/@?#\s"']/ : /[:/@\s"']/;
+    while (p < text.length && !boundary.test(text[p])) {
       p++;
       if (budget.step()) yield;
     }
@@ -478,6 +489,18 @@ function* pemEnd(
   return start;
 }
 
+// A source expression is not a literal just because the identifier is
+// longer than the generic label threshold. Other patterns still scan it.
+function unquotedExpressionAt(text: string, start: number, labelEnd: number): boolean {
+  if (text[start - 1] === '"' || text[start - 1] === "'") return false;
+  if (!text.slice(labelEnd, start).includes("=")) return false;
+  const fragment = text
+    .slice(start, start + 256)
+    .split(/[\r\n,;]/, 1)[0]
+    .trimEnd();
+  return isSourceExpression(fragment);
+}
+
 function* labelSpan(
   text: string,
   start: number,
@@ -491,6 +514,7 @@ function* labelSpan(
   if (p === null) return null;
   if (!header && !LABEL_KEYWORD_TAIL.test(text.slice(Math.max(start, labelEnd - 64), labelEnd)))
     return null;
+  if (unquotedExpressionAt(text, p, labelEnd)) return null;
   if (header) {
     const parameterEnd = yield* headerParameterEnd(text, p, budget);
     if (parameterEnd !== null)
@@ -551,32 +575,68 @@ function* labelValueOffset(
   return p;
 }
 
-/**
- * End of the parameter list a header value carries, or null when the value is not one.
- * `Digest username="…", nonce="…"` and `SharedKey account:key` are parameter forms: the credential
- * sits behind a name, so the whole list is masked rather than the first run of it.
- */
-function parameterListEnd(text: string, from: number, bound: number): number | null {
-  const pair =
-    /\s*(?:[A-Za-z_][\w.-]*=(?:"[^"]*"|'[^']*'|[^,\s]+)|[A-Za-z_][\w.-]*[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'))/y;
-  const single = /^[A-Za-z_][\w.-]*:\S+/;
+// Quoted parameter values can contain commas. Stop at the matching quote or line end.
+function* parameterValueEnd(
+  text: string,
+  start: number,
+  budget: CredentialScanBudget
+): Generator<void, number, void> {
+  const quote = text[start];
+  if (quote !== '"' && quote !== "'") {
+    return yield* scanWhile(text, start, text.length, (c) => !/[,\s"']/.test(c), budget);
+  }
+  let p = start + 1;
+  while (p < text.length && !/[\r\n]/.test(text[p])) {
+    const c = text[p++];
+    if (budget.step()) yield;
+    if (c === quote) break;
+    if (c === "\\" && p < text.length && !/[\r\n]/.test(text[p])) p++;
+  }
+  return p;
+}
+
+function* parameterEnd(
+  text: string,
+  start: number,
+  budget: CredentialScanBudget
+): Generator<void, number | null, void> {
+  if (!/[A-Za-z_]/.test(text[start] ?? "")) return null;
+  const nameEnd = yield* scanWhile(text, start, text.length, (c) => /[\w.-]/.test(c), budget);
+  const delimiter = yield* scanWhile(text, nameEnd, text.length, horizontal, budget);
+  if (text[delimiter] === ":" && delimiter === nameEnd) {
+    const end = yield* scanWhile(
+      text,
+      delimiter + 1,
+      text.length,
+      (c) => !/[\s"']/.test(c),
+      budget
+    );
+    return end > delimiter + 1 ? end : null;
+  }
+  if (text[delimiter] !== "=") return null;
+  const value = yield* scanWhile(text, delimiter + 1, text.length, horizontal, budget);
+  if (value !== nameEnd + 1 && text[value] !== '"' && text[value] !== "'") return null;
+  const end = yield* parameterValueEnd(text, value, budget);
+  return end > value ? end : null;
+}
+
+function* parameterListEnd(
+  text: string,
+  from: number,
+  budget: CredentialScanBudget
+): Generator<void, number | null, void> {
   let cursor = from;
   let end: number | null = null;
-  for (let index = 0; index < 32 && cursor - bound < 512; index += 1) {
-    pair.lastIndex = cursor;
-    const match = pair.exec(text);
-    if (!match) break;
-    cursor = pair.lastIndex;
-    end = cursor;
-    const separator = /^\s*,\s*/.exec(text.slice(cursor, cursor + 8));
-    if (!separator) break;
-    cursor += separator[0].length;
+  while (cursor < text.length) {
+    const next = yield* parameterEnd(text, cursor, budget);
+    if (next === null) break;
+    end = next;
+    const comma = yield* scanWhile(text, end, text.length, horizontal, budget);
+    if (text[comma] !== ",") break;
+    cursor = yield* scanWhile(text, comma + 1, text.length, horizontal, budget);
+    if (budget.step()) yield;
   }
-  if (end !== null) return end;
-  // Nothing parsed as a list: the caller must not fall back to masking the line, or the word after
-  // a trailing `=` disappears with it.
-  const run = single.exec(text.slice(from, from + 512));
-  return run ? from + run[0].length : null;
+  return end;
 }
 
 /**
@@ -605,33 +665,15 @@ function* headerParameterEnd(
 ): Generator<void, number | null, void> {
   const scheme = AUTHORIZATION_SCHEME.exec(text.slice(start, start + 16));
   if (!scheme) return null;
-  const after = start + scheme[0].length;
-  const window = text.slice(after, after + 512);
-  const run = /^[^\s"']+/.exec(window);
+  const after = yield* scanWhile(text, start + scheme[0].length, text.length, horizontal, budget);
+  const run = /^[^\s"']+/.exec(text.slice(after, after + 512));
   if (!run) return null;
   if (budget.step(run[0].length)) yield;
-  // A name followed by `=` or `:` and a value is a parameter form. The mask covers the parameter
-  // list only: pasting one into a sentence must not delete the sentence behind it.
-  const parameter =
-    /^[A-Za-z_][\w.-]*[=:]\S/.test(run[0]) ||
-    /^[A-Za-z_][\w.-]*=$/.test(run[0]) ||
-    /^[A-Za-z_][\w.-]*[ \t]*=[ \t]*["']/.test(window);
-  if (parameter) {
-    const end = parameterListEnd(text, after, start);
-    // A list longer than the window cannot be masked safely by cutting it: the cut lands inside a
-    // quoted value and leaves the pairs behind it in the clear. Mask the line instead.
-    if (end !== null && end <= start + 512) return end;
-    if (end === null) {
-      // The first run is the whole mask target here. It ends where the run reader stopped, which is
-      // a space or a quote, and `paddedTokenEnd` may shorten it further at a separator so a comma
-      // glued to the padding stays where it was.
-      const padded = paddedTokenEnd(run[0]);
-      return padded === null ? null : after + padded;
-    }
-    const stop = /[\n\r]/.exec(text.slice(after, after + 512));
-    return after + (stop ? stop.index : Math.min(512, text.length - after));
-  }
-  return null;
+  // Padded Basic credentials are a single token, not a name followed by a quoted value.
+  const padded = paddedTokenEnd(run[0]);
+  if (padded !== null) return after + padded;
+  if (/^Basic\s/i.test(scheme[0])) return null;
+  return yield* parameterListEnd(text, after, budget);
 }
 
 function* headerValueOffset(

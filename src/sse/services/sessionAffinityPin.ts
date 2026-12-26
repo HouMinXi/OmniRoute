@@ -44,6 +44,7 @@ import {
   isAccountUnavailable,
   isModelLocked,
 } from "@omniroute/open-sse/services/accountFallback.ts";
+import { isChatGPTQuotaPause } from "@omniroute/open-sse/services/accountFallback/chatgptSubscriptionQuota.ts";
 import * as log from "../utils/logger";
 import { readHeaderValue } from "./headerReader.ts";
 
@@ -253,7 +254,9 @@ export function extractSessionAffinityKey(
 /** Minimal structural view of a provider connection this module reads. */
 export interface AffinityPinConnection {
   id: string;
+  provider?: string | null;
   testStatus?: string | null;
+  lastErrorType?: string | null;
   rateLimitedUntil?: string | null;
   providerSpecificData?: unknown;
 }
@@ -581,6 +584,11 @@ export interface ApplySessionAffinityPinParams extends AffinityPinPredicates {
   excludedConnectionIds: Set<string>;
 }
 
+/** `reopen`: a combo may use an account that is cooling down, but not one whose plan is spent. */
+export function isPauseBlocking(row: AffinityPinConnection, reopen: boolean): boolean {
+  return (!reopen || isChatGPTQuotaPause(row)) && isAccountUnavailable(row.rateLimitedUntil);
+}
+
 /**
  * Mirrors the eligibility predicates applied later in getProviderCredentials
  * (availableConnections filter + quota policy + quota exhaustion) but scoped to
@@ -601,7 +609,7 @@ function isConnectionEligibleForAffinityPin(
     return false;
   }
   if (!allowSuppressed) {
-    if (!allowRateLimited && isAccountUnavailable(connection.rateLimitedUntil)) return false;
+    if (isPauseBlocking(connection, allowRateLimited)) return false;
     if (params.isTerminalConnectionStatus(connection)) return false;
     if (provider === "codex" && params.isCodexScopeUnavailable(connection, requestedModel)) {
       return false;
@@ -651,6 +659,7 @@ export interface ResolveForcedConnectionForPoolParams {
   excludedConnectionIds: ReadonlySet<string>;
   connections: AffinityPinConnection[];
   allowRateLimitedConnections: boolean;
+  allowSuppressedConnections?: boolean; // explicit account test: any paused account may be used
   bypassQuotaPolicy: boolean;
   isQuotaExhausted: (connectionId: string) => boolean;
   isQuotaPolicyBlocked: (connection: AffinityPinConnection) => boolean;
@@ -675,7 +684,10 @@ export function resolveForcedConnectionForCredentialPool(
   const forcedConn = params.connections.find((conn) => conn.id === forced);
   if (!forcedConn) return null;
 
-  if (!params.allowRateLimitedConnections && isAccountUnavailable(forcedConn.rateLimitedUntil)) {
+  if (
+    !params.allowSuppressedConnections &&
+    isPauseBlocking(forcedConn, params.allowRateLimitedConnections)
+  ) {
     return null;
   }
   if (params.isQuotaExhausted(forced)) return null;

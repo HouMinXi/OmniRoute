@@ -65,9 +65,8 @@ test("gate-rejected request is attributed to the api key in usage_history", asyn
   // row instead of asserting synchronously after the await.
   let rejected: Array<{ apiKeyName?: string | null }> = [];
   for (let i = 0; i < 50 && rejected.length === 0; i++) {
-    const logs = await callLogs.getCallLogs({});
-    const list = (logs.logs ?? logs) as Array<{ apiKeyName?: string | null }>;
-    rejected = (list ?? []).filter((l) => l.apiKeyName === "opencode-mac");
+    const list = await callLogs.getCallLogs({});
+    rejected = list.filter((l) => l.apiKeyName === "opencode-mac");
     if (rejected.length === 0) await new Promise((r) => setTimeout(r, 10));
   }
   assert.ok(rejected.length >= 1, "expected a call_logs row for the rejected request");
@@ -119,10 +118,9 @@ test("combo-exhausted rejection persists the client request body for dashboard i
   // saveCallLog is fire-and-forget — poll briefly for the row.
   let rejected: { id: string; hasRequestBody: boolean } | undefined;
   for (let i = 0; i < 50 && !rejected; i++) {
-    const logs = await callLogs.getCallLogs({});
-    const list = (logs.logs ?? logs) as Array<{ apiKeyName?: string | null }>;
-    const found = (list ?? []).find((l) => l.apiKeyName === "request-body-test");
-    if (found) rejected = found as unknown as { id: string; hasRequestBody: boolean };
+    const list = await callLogs.getCallLogs({});
+    const found = list.find((l) => l.apiKeyName === "request-body-test");
+    if (found) rejected = found;
     else await new Promise((r) => setTimeout(r, 10));
   }
   assert.ok(rejected, "expected a call_logs row for the rejected request");
@@ -138,23 +136,26 @@ test("combo-exhausted rejection persists the client request body for dashboard i
 
 test("a rejected request log redacts a credential inside message content", async () => {
   const secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
-  await recordRejectedRequestUsage({
-    status: 503,
-    model: "default",
-    requestedModel: "default",
-    provider: "-",
-    endpoint: "/v1/chat/completions",
-    error: "[503] Pipeline gate rejected",
-    apiKeyId: "key-cred-reject",
-    apiKeyName: "cred-reject-test",
-    correlationId: "corr-cred-reject",
-    startTime: Date.now() - 10,
-    requestBody: { model: "default", messages: [{ role: "user", content: "key " + secret }] },
-  });
+  const { runWithCredentialPolicy } =
+    await import("../../src/lib/guardrails/credentialProtectionScope.ts");
+  await runWithCredentialPolicy({ enabled: true, source: "saved" }, () =>
+    recordRejectedRequestUsage({
+      status: 503,
+      model: "default",
+      requestedModel: "default",
+      provider: "-",
+      endpoint: "/v1/chat/completions",
+      error: "[503] Pipeline gate rejected",
+      apiKeyId: "key-cred-reject",
+      apiKeyName: "cred-reject-test",
+      correlationId: "corr-cred-reject",
+      startTime: Date.now() - 10,
+      requestBody: { model: "default", messages: [{ role: "user", content: "key " + secret }] },
+    })
+  );
   let rejected: { id: string } | undefined;
   for (let i = 0; i < 50 && !rejected; i++) {
-    const logs = await callLogs.getCallLogs({});
-    const list = (logs.logs ?? logs) as Array<{ id: string; apiKeyName?: string | null }>;
+    const list = await callLogs.getCallLogs({});
     rejected = list.find((row) => row.apiKeyName === "cred-reject-test");
     if (!rejected) await new Promise((resolve) => setTimeout(resolve, 20));
   }
@@ -205,10 +206,9 @@ test("#12150 P2 item 7: a rejected request's persisted body has its video transc
 
   let rejected: { id: string } | undefined;
   for (let i = 0; i < 50 && !rejected; i++) {
-    const logs = await callLogs.getCallLogs({});
-    const list = (logs.logs ?? logs) as Array<{ apiKeyName?: string | null }>;
-    const found = (list ?? []).find((l) => l.apiKeyName === "video-reject-test");
-    if (found) rejected = found as unknown as { id: string };
+    const list = await callLogs.getCallLogs({});
+    const found = list.find((l) => l.apiKeyName === "video-reject-test");
+    if (found) rejected = found;
     else await new Promise((r) => setTimeout(r, 10));
   }
   assert.ok(rejected, "expected a call_logs row for the rejected video request");
@@ -243,12 +243,11 @@ test("combo-exhausted rejection without a request body still logs cleanly (no re
   });
 
   // saveCallLog is fire-and-forget — poll briefly for the row.
-  let rejected: { id: string } | undefined;
+  let rejected: { id: string; hasRequestBody: boolean } | undefined;
   for (let i = 0; i < 50 && !rejected; i++) {
-    const logs = await callLogs.getCallLogs({});
-    const list = (logs.logs ?? logs) as Array<{ apiKeyName?: string | null }>;
-    const found = (list ?? []).find((l) => l.apiKeyName === "no-body-test");
-    if (found) rejected = found as unknown as { id: string };
+    const list = await callLogs.getCallLogs({});
+    const found = list.find((l) => l.apiKeyName === "no-body-test");
+    if (found) rejected = found;
     else await new Promise((r) => setTimeout(r, 10));
   }
   assert.ok(rejected, "expected a call_logs row even without a request body");

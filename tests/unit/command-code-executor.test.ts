@@ -613,9 +613,7 @@ test("Command Code executor routes and translates with the same normalized wire 
 
   for (const [model, expectedWireModel, expectedUrl] of cases) {
     const calls = captureFetch({});
-    await (
-      await getExecutor("command-code")
-    ).execute({
+    await (await getExecutor("command-code")).execute({
       model,
       stream: false,
       credentials: { apiKey: "cc_test_key" },

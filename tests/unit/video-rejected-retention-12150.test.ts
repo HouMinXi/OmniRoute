@@ -77,14 +77,18 @@ test("pre-dispatch rejection logs redact video cues without mutating live input"
     const secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
     const correlationId = randomUUID();
     const response = Response.json({ error: { message: "no" } }, { status: 400 });
-    await logAdmissionRejection(response, {
-      path: "/v1/chat/completions",
-      model: "openai/gpt-4.1-mini",
-      requestBody: { messages: [{ role: "user", content: "key " + secret }] },
-      apiKeyId: null,
-      apiKeyName: null,
-      correlationId,
-    });
+    const { runWithCredentialPolicy } =
+      await import("../../src/lib/guardrails/credentialProtectionScope.ts");
+    await runWithCredentialPolicy({ enabled: true, source: "saved" }, () =>
+      logAdmissionRejection(response, {
+        path: "/v1/chat/completions",
+        model: "openai/gpt-4.1-mini",
+        requestBody: { messages: [{ role: "user", content: "key " + secret }] },
+        apiKeyId: null,
+        apiKeyName: null,
+        correlationId,
+      })
+    );
     await logs.waitForCallLogSaves(30_000);
     const rows = await logs.getCallLogs({ correlationId, limit: 1 });
     assert.equal(rows.length, 1);

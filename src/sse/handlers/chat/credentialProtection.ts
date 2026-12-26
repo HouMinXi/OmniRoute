@@ -30,7 +30,7 @@ export {
 function logProtectionCause(audit: { log?: Pick<Console, "warn"> }, error: unknown): void {
   const cause = (error as { cause?: unknown }).cause;
   const message =
-    cause instanceof Error ? cause.message : cause === undefined ? undefined : String(cause);
+    cause instanceof Error ? cause.message : cause === undefined ? "scan_failed" : String(cause);
   (audit.log ?? console).warn?.("[guardrail] credential protection failed", {
     cause: message,
   });

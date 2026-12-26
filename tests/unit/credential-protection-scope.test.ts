@@ -357,6 +357,55 @@ test("a redaction found only in restored history reports redacted, not unchanged
   assert.equal(outcome, "redacted");
 });
 
+test("a template rescan changes only inserted message content", async () => {
+  const keep = { role: "system", content: 'password="x"' };
+  const body = {
+    tools: [{ description: 'password="x"' }],
+    metadata: { password: "schema label" },
+    messages: [keep, { role: "user", content: "template://demo" }],
+  };
+  await scope.runWithCredentialPolicy({ enabled: true, source: "saved" }, async () => {
+    const same = await scope.expandAndRescanCredentialBody(body, null, (value) => value);
+    assert.equal(same, body);
+    const inserted = { role: "user", content: 'password="x"' };
+    const expanded = await scope.expandAndRescanCredentialBody(body, null, (value) => ({
+      ...value,
+      messages: [keep, inserted],
+    }));
+    assert.ok(!(expanded instanceof Response));
+    assert.equal(expanded.tools, body.tools);
+    assert.equal(expanded.metadata, body.metadata);
+    assert.equal(expanded.messages[0], keep);
+    assert.equal(expanded.messages[1].content, 'password="[REDACTED:secret]"');
+    assert.equal(inserted.content, 'password="x"');
+  });
+});
+
+test("WebSocket history honors disabled protection without a chat scope", async (t) => {
+  const { scanPersistedBodies } =
+    await import("../../src/app/api/internal/codex-responses-ws/history.ts");
+  const previous = process.env.CREDENTIAL_REDACTION_ENABLED;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CREDENTIAL_REDACTION_ENABLED;
+    else process.env.CREDENTIAL_REDACTION_ENABLED = previous;
+  });
+  delete process.env.CREDENTIAL_REDACTION_ENABLED;
+  assert.equal((await scope.resolveCredentialPolicy()).enabled, false);
+  const body = { input: 'password="x"' };
+  const result = await scanPersistedBodies({
+    clientRequest: body,
+    providerRequest: body,
+    terminalMessage: body,
+    responseBody: body,
+  });
+  assert.deepEqual(result, {
+    requestBody: body,
+    providerRequest: body,
+    terminalMessage: body,
+    responseBody: body,
+  });
+});
+
 test("content spliced in after the initial scan is still scanned as derived", async () => {
   const inserted = "note sk-abcdefghijklmnopqrstuvwxyz0123456789";
   const result = await scope.runWithCredentialProtection(
@@ -379,7 +428,30 @@ test("content spliced in after the initial scan is still scanned as derived", as
   assert.equal(last.includes("[REDACTED:openai_compatible]"), true);
 });
 
-test("a log written before any request scope still redacts message content", async () => {
+function enableRedaction(t: import("node:test").TestContext): void {
+  const old = process.env.CREDENTIAL_REDACTION_ENABLED;
+  t.after(() => {
+    if (old === undefined) delete process.env.CREDENTIAL_REDACTION_ENABLED;
+    else process.env.CREDENTIAL_REDACTION_ENABLED = old;
+  });
+  process.env.CREDENTIAL_REDACTION_ENABLED = "true";
+}
+
+test("handleChat returns the fixed versioned 503 on a failed scan", async (t) => {
+  enableRedaction(t);
+  const { handleChat } = await import("../../src/sse/handlers/chat.ts");
+  const { APP_CONFIG } = await import("../../src/shared/constants/appConfig.ts");
+  const request = new Request("http://localhost/v1/chat/completions", { method: "POST" });
+  const messages: unknown[] = [];
+  messages.push({ role: "user", content: messages });
+  const response = await handleChat(request, null, { messages });
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("X-OmniRoute-Version"), APP_CONFIG.version);
+  assert.deepEqual(await response.json(), await scope.buildCredentialProtectionError().json());
+});
+
+test("a log written before any scope honors enabled redaction", async (t) => {
+  enableRedaction(t);
   const body = {
     messages: [{ role: "user", content: "key sk-abcdefghijklmnopqrstuvwxyz0123456789" }],
   };
@@ -393,7 +465,8 @@ test("a log written before any request scope still redacts message content", asy
   assert.equal(logged.messages[0].content.includes("[REDACTED:openai_compatible]"), true);
 });
 
-test("a log scan that fails omits the body and warns, keeping the row", async () => {
+test("a log scan that fails omits the body and warns, keeping the row", async (t) => {
+  enableRedaction(t);
   const body = { messages: [{ role: "user", content: "hello" }] };
   const warnings: string[] = [];
   const real = console.warn;
@@ -412,7 +485,8 @@ test("a log scan that fails omits the body and warns, keeping the row", async ()
   assert.equal(warnings[0].includes("log body omitted"), true);
 });
 
-test("responses websocket history scans the persisted bodies", async () => {
+test("responses websocket history scans the persisted bodies", async (t) => {
+  enableRedaction(t);
   const { scanPersistedBodies } =
     await import("../../src/app/api/internal/codex-responses-ws/history.ts");
   const scanned = await scanPersistedBodies({
@@ -426,6 +500,48 @@ test("responses websocket history scans the persisted bodies", async () => {
   assert.deepEqual(scanned.responseBody, { output: "done" });
 });
 
+test("the provider copy uses its own scan and never falls back on failure", async () => {
+  const { buildHistoryContext } =
+    await import("../../src/app/api/internal/codex-responses-ws/history.ts");
+  const body = {
+    clientRequest: { input: "client" },
+    providerRequest: { input: "provider" },
+  };
+  const context = await buildHistoryContext(body, async (item) =>
+    item === body.providerRequest ? { input: "protected" } : item
+  );
+  assert.deepEqual(context.providerRequest, { input: "protected" });
+  const dropped = await buildHistoryContext(body, async (item) =>
+    item === body.providerRequest ? null : item
+  );
+  assert.equal(dropped.providerRequest, null);
+  assert.deepEqual(dropped.requestBody, body.clientRequest);
+  const fallback = await buildHistoryContext({ clientRequest: body.clientRequest });
+  assert.deepEqual(fallback.providerRequest, body.clientRequest);
+});
+
+test("WebSocket history scans the provider copy independently of the client copy", async (t) => {
+  enableRedaction(t);
+  const { persistResponsesWsCallHistory } =
+    await import("../../src/app/api/internal/codex-responses-ws/history.ts");
+  const { getCallLogById } = await import("../../src/lib/usage/callLogs.ts");
+  const value = "sk-" + "X".repeat(48);
+  const body = {
+    sessionId: "ws-independent-provider-copy",
+    clientRequest: { input: "client" },
+    providerRequest: { input: "provider " + value },
+    responseBody: { output: "reply", usage: { input_tokens: 11, output_tokens: 2 } },
+    status: 200,
+  };
+  await persistResponsesWsCallHistory(body);
+  const row = await getCallLogById(body.sessionId, true);
+  assert.ok(row);
+  const saved = JSON.stringify(row.pipelinePayloads?.providerRequest);
+  assert.match(saved, /provider \[REDACTED:/);
+  assert.equal(saved.includes(value), false);
+  assert.equal(body.providerRequest.input, "provider " + value);
+});
+
 test("a failed scan of the websocket request body reads as no model and no tier", async () => {
   const history = await import("../../src/app/api/internal/codex-responses-ws/history.ts");
   assert.equal(history.modelFromRequestBody(null), null);
@@ -433,7 +549,8 @@ test("a failed scan of the websocket request body reads as no model and no tier"
   assert.equal(history.modelFromRequestBody({ model: "gpt" }), "gpt");
 });
 
-test("the exposed client snapshot redacts the body and keeps the endpoint", async () => {
+test("the exposed client snapshot redacts the body and keeps the endpoint", async (t) => {
+  enableRedaction(t);
   const scope = await import("../../src/lib/guardrails/credentialProtectionScope.ts");
   const scanned = await scope.scanExposedSnapshot({
     endpoint: "/v1/chat/completions",

@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { getApiKeyMetadata } from "@/lib/db/apiKeys";
 import { extractWsTokenFromRequest } from "@/lib/ws/handshake";
 import { sanitizeErrorMessage } from "@omniroute/open-sse/utils/error.ts";
-import { protectLoggedCredentialBody } from "@/lib/guardrails/credentialProtectionScope";
+import {
+  protectLoggedCredentialBody,
+  runWithCredentialProtection,
+} from "@/lib/guardrails/credentialProtectionScope";
 
 const CODEX_RESPONSES_WS_URL = "wss://chatgpt.com/backend-api/codex/responses";
 type JsonRecord = Record<string, unknown>;
@@ -98,6 +101,7 @@ async function getApiKeyMetadataFromBody(body: JsonRecord) {
 type ResponsesWsHistoryContext = {
   metadata: ApiKeyMetadata | null;
   requestBody: JsonRecord | null;
+  providerRequest: JsonRecord | null;
   terminalMessage: JsonRecord | null;
   responseBody: JsonRecord | null;
   usage: JsonRecord;
@@ -149,7 +153,7 @@ function resolveOutcome(
 }
 
 /**
- * Scan the three bodies this history row persists. The WebSocket path has no request scope, so
+ * Scan each body this history row persists. The WebSocket path has no request scope, so
  * the scan runs here. A scan that fails returns null: the row is kept and that body is omitted.
  */
 export async function scanPersistedBodies(
@@ -157,14 +161,21 @@ export async function scanPersistedBodies(
   scan: typeof protectLoggedCredentialBody = protectLoggedCredentialBody
 ): Promise<{
   requestBody: JsonRecord | null;
+  providerRequest: JsonRecord | null;
   terminalMessage: JsonRecord | null;
   responseBody: JsonRecord | null;
 }> {
-  return {
-    requestBody: (await scan(getResponseCreateBody(body))) as JsonRecord | null,
-    terminalMessage: (await scan(getTerminalMessage(body))) as JsonRecord | null,
-    responseBody: (await scan(getTerminalResponseBody(body))) as JsonRecord | null,
-  };
+  return runWithCredentialProtection(async () => {
+    const requestBody = (await scan(getResponseCreateBody(body))) as JsonRecord | null;
+    return {
+      requestBody,
+      providerRequest: isRecord(body.providerRequest)
+        ? ((await scan(body.providerRequest)) as JsonRecord | null)
+        : requestBody,
+      terminalMessage: (await scan(getTerminalMessage(body))) as JsonRecord | null,
+      responseBody: (await scan(getTerminalResponseBody(body))) as JsonRecord | null,
+    };
+  });
 }
 
 /** Exported so a test can inject a failing scan and check what the row still records. */
@@ -205,6 +216,7 @@ export async function buildHistoryContext(
   return {
     metadata,
     requestBody,
+    providerRequest: scanned.providerRequest,
     terminalMessage,
     responseBody,
     usage,
@@ -253,7 +265,7 @@ function buildCallLogEntry(body: JsonRecord, context: ResponsesWsHistoryContext)
     pipelinePayloads: {
       ...(isRecord(body.reasoningRouting) ? { routeDecision: body.reasoningRouting } : {}),
       clientRequest: context.requestBody,
-      providerRequest: isRecord(body.providerRequest) ? body.providerRequest : context.requestBody,
+      providerRequest: context.providerRequest,
       providerResponse: context.responseBody,
       clientResponse: context.terminalMessage,
     },
