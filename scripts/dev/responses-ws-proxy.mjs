@@ -549,7 +549,7 @@ async function callInternal(fetchImpl, baseUrl, bridgeSecret, action, payload, f
   return { ok: response.ok, status: response.status, text, json, headers: response.headers };
 }
 
-class ResponsesWsSession {
+export class ResponsesWsSession {
   constructor({
     baseUrl,
     bridgeSecret,
@@ -947,13 +947,15 @@ class ResponsesWsSession {
         return;
       }
       if (!routed) {
-        // Unattributable frames are forwarded for compatibility, but the bypass
-        // skips the detokenizer; keep the rate visible instead of silent.
+        // route() returned nothing, so this frame is not a live turn's next
+        // event. Forwarding the raw bytes would skip the detokenizer. Drop it.
+        // A frame that names a response id and still was not attributed does
+        // not retire that turn: retirement needs the handle route() would have
+        // returned, and it did not.
         const unattributed = (this.unattributed = (this.unattributed ?? 0) + 1);
         if (unattributed === 1 || unattributed % 100 === 0) {
-          console.warn(`[responses-ws] unattributed upstream events forwarded: ${unattributed}`);
+          console.warn(`[responses-ws] unattributed upstream events dropped: ${unattributed}`);
         }
-        this.sendFrame(0x1, Buffer.from(raw, "utf8"));
         return;
       }
       if (routed.history) void this.persistHistory(terminal, routed.history);

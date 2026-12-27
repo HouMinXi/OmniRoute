@@ -44,6 +44,9 @@ type Turn = {
  * the caller must drop it rather than forward it past the detokenizer. */
 export const DROP_FRAME = Symbol("drop-frame");
 
+/** Opaque handle for one live turn. Only this owner can mint it. */
+export type TurnHandle = object;
+
 export class PiiWsError extends Error {
   readonly code: string;
   constructor(capacity = false) {
@@ -360,6 +363,33 @@ export class ResponseOwner {
     }
     const only = this.turns.values().next().value;
     if (only?.unmaskedLegacy) only.first ??= Date.now();
+  }
+
+  /**
+   * Live turn whose response id is exactly `responseId`, or null.
+   * Does not create, retire, or rewrite any turn.
+   */
+  liveHandle(responseId: string): TurnHandle | null {
+    if (this.closed || typeof responseId !== "string" || !responseId) return null;
+    for (const turn of this.turns) {
+      if (turn.response === responseId) return turn;
+    }
+    return null;
+  }
+
+  /**
+   * Retire one live turn after a local frame refusal.
+   * `handle` must be the object `liveHandle` returned for that turn.
+   * A string id, a handle from another owner, or a turn already finished is a no-op.
+   */
+  retireFailed(handle: TurnHandle): boolean {
+    if (this.closed || !handle || typeof handle !== "object") return false;
+    for (const turn of this.turns) {
+      if (turn !== handle) continue;
+      this.finish(turn, false);
+      return true;
+    }
+    return false;
   }
 
   /** Attribute the event before advancing any buffer, clock or identifier. */

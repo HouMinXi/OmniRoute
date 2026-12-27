@@ -1092,3 +1092,34 @@ test("responses ws proxy drops a duplicate terminal instead of forwarding it raw
   ws.close();
   await close(server);
 });
+
+test("an upstream frame that names no live turn is not forwarded raw", async () => {
+  const sent = [];
+  const session = {
+    closed: false,
+    owner: {
+      route() {
+        return null;
+      },
+    },
+    sendFrame(_opcode, payload) {
+      sent.push(Buffer.from(payload).toString("utf8"));
+    },
+    sendJson(message) {
+      sent.push(JSON.stringify(message));
+    },
+    fail() {
+      sent.push("failed");
+    },
+  };
+  const { ResponsesWsSession } = await import("../../scripts/dev/responses-ws-proxy.mjs");
+  ResponsesWsSession.prototype.onUpstreamMessage.call(
+    session,
+    JSON.stringify({
+      type: "response.output_text.delta",
+      response: { id: "resp_unknown" },
+      delta: "secret",
+    })
+  );
+  assert.deepEqual(sent, []);
+});
