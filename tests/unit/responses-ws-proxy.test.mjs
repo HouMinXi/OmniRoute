@@ -1123,3 +1123,42 @@ test("an upstream frame that names no live turn is not forwarded raw", async () 
   );
   assert.deepEqual(sent, []);
 });
+
+test("a frame rejected for a live turn emits one failure and retires that handle", async () => {
+  const sent = [];
+  const retired = [];
+  const handle = {};
+  const session = {
+    closed: false,
+    owner: {
+      route() {
+        return { rejected: handle };
+      },
+      retireFailed(value) {
+        retired.push(value);
+        return true;
+      },
+    },
+    sendFrame(_opcode, payload) {
+      sent.push(Buffer.from(payload).toString("utf8"));
+    },
+    sendJson(message) {
+      sent.push(message);
+    },
+    fail() {
+      sent.push("failed");
+    },
+  };
+  const { ResponsesWsSession } = await import("../../scripts/dev/responses-ws-proxy.mjs");
+  ResponsesWsSession.prototype.onUpstreamMessage.call(
+    session,
+    JSON.stringify({
+      type: "response.output_text.delta",
+      response: { id: "resp_live" },
+      delta: "secret",
+    })
+  );
+  assert.deepEqual(retired, [handle]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].error.code, "frame_rejected");
+});

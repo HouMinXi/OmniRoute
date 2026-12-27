@@ -44,6 +44,10 @@ type Turn = {
  * the caller must drop it rather than forward it past the detokenizer. */
 export const DROP_FRAME = Symbol("drop-frame");
 
+/** Returned by route() when the frame belongs to a live turn but was not accepted.
+ * The caller refuses that turn through the handle and must not forward the raw frame. */
+export type RejectedFrame = { rejected: TurnHandle };
+
 /** Opaque handle for one live turn. Only this owner can mint it. */
 export type TurnHandle = object;
 
@@ -406,7 +410,7 @@ export class ResponseOwner {
       this.trackUnlabelledOutput(frame, terminal, carriesOutput);
       return null;
     }
-    if (!this.accepts(event, frame, turn)) return null;
+    if (!this.accepts(event, frame, turn)) return { rejected: turn };
     this.track(turn, frame, carriesOutput);
     const tails = terminal ? drainTurn(turn) : [];
     const downstream = this.transform(event, frame.response, turn, terminal, tails);

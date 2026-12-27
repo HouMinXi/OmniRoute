@@ -937,6 +937,18 @@ export class ResponsesWsSession {
           terminal?.success === true,
           responsesEventCarriesOutput(raw)
         );
+      if (routed && routed.rejected) {
+        this.sendJson({
+          type: "error",
+          error: {
+            type: "pii_frame_rejected",
+            code: "frame_rejected",
+            message: "response sanitization rejected the frame",
+          },
+        });
+        this.owner.retireFailed(routed.rejected);
+        return;
+      }
       if (routed === DROP_FRAME) {
         // Nothing more for that response is expected: a duplicate terminal or a late
         // echo, dropped so a raw surrogate never reaches the client wire.
