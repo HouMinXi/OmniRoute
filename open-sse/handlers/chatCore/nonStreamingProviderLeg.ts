@@ -44,6 +44,7 @@ import {
 import { readCappedUpstreamRetryAfterMs } from "../../services/upstreamRetryAfter.ts";
 import { isLocalStreamLifecycleError } from "@/shared/utils/circuitBreaker";
 import { getSafeErrorMetadata } from "./streamErrorResult.ts";
+import { isSecurityQuarantineError } from "../../services/securityQuarantine.ts";
 import {
   MALFORMED_TOOL_CALL_ARGUMENTS_CODE,
   MALFORMED_TOOL_CALL_ARGUMENTS_MESSAGE,
@@ -215,6 +216,7 @@ function summarizeUsage(raw: unknown): ProviderLegUsage | null {
 
 // Errors chatCore maps itself (the four lease fence codes of managedLeaseFence.ts, semaphore 429, queued account unavailable 409). Every send must surface them as is.
 function rethrowIfOwnedByCaller(error: unknown): void {
+  if (isSecurityQuarantineError(error)) throw error;
   const code = (error as { code?: unknown } | null)?.code;
   if (
     code === "SEMAPHORE_TIMEOUT" ||

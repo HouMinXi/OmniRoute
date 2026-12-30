@@ -17,6 +17,7 @@ fs.mkdirSync(process.env.OMNIROUTE_PLUGINS_DIR, { recursive: true });
 const core = await import("../../src/lib/db/core.ts");
 const { waitForCallLogSaves } = await import("../../src/lib/usage/callLogs.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 
 const originalFetch = globalThis.fetch;
 const provider = "openai-compatible-custom-json-e2e";
@@ -57,6 +58,7 @@ async function invoke(
     return Response.json(reply);
   }) as typeof fetch;
   try {
+    seedConnectionRow(credentials.connectionId, provider, { baseUrl: endpoint });
     const result = (await handleChatCore({
       body: structuredClone(body),
       modelInfo: { provider, model: "assistant-v1", extendedContext: false },
@@ -184,6 +186,7 @@ test("a custom JSON node on a ModelScope host never replays a retryable 429", as
   onModelScopeHost.providerSpecificData.baseUrl =
     "https://api-inference.modelscope.cn/business/answer";
   try {
+    seedConnectionRow(credentials.connectionId, provider, { baseUrl: endpoint });
     const result = (await handleChatCore({
       body: structuredClone(body),
       modelInfo: { provider, model: "assistant-v1", extendedContext: false },

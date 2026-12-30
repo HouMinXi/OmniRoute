@@ -16,6 +16,7 @@
 
 import { UPSTREAM_RESPONDED_ERROR_TYPE } from "@omniroute/open-sse/utils/diagnostics.ts";
 import { LOCAL_CONFIGURATION_ERROR_CODES } from "@omniroute/open-sse/config/constants.ts";
+import { SECURITY_QUARANTINE_ERROR_TYPE } from "@omniroute/open-sse/services/securityQuarantine.ts";
 
 export const SAME_ACCOUNT_TRANSPORT_RETRY_MAX = 1;
 export const SAME_ACCOUNT_TRANSPORT_RETRY_MIN_DELAY_MS = 2000;
@@ -41,6 +42,8 @@ const NON_RETRYABLE_TRANSPORT_STATUSES = new Set([499, 429, 401, 400]);
 const NON_RETRYABLE_ERROR_TYPES = new Set([
   "lease_error",
   "account_semaphore_capacity",
+  // A quarantine refusal is a local verdict: a replay on the same account cannot pass.
+  SECURITY_QUARANTINE_ERROR_TYPE,
   UPSTREAM_RESPONDED_ERROR_TYPE,
 ]);
 

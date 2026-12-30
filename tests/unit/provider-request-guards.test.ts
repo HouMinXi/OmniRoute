@@ -12,6 +12,7 @@ const { executeProviderRequest } =
   await import("../../open-sse/handlers/chatCore/executeProviderRequest.ts");
 const { resolveResilienceSettings } = await import("../../src/lib/resilience/settings.ts");
 const { runAsProbe } = await import("../../src/shared/utils/probeOrigin.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const { getModelScopeRetryDelayMs } = await import("../../open-sse/services/modelscopePolicy.ts");
 
 test.after(() => {
@@ -25,6 +26,7 @@ function makeDeps(response: () => Response, health: number[], controller = new A
   const body = { model: "test-model", messages: [{ role: "user", content: "guard" }] };
   const resilienceSettings = resolveResilienceSettings(null);
   resilienceSettings.requestQueue.globalConcurrentRequests = 4;
+  seedConnectionRow("provider-guard-connection", "modelscope");
   const deps: Deps = {
     agentGoalPolicy: {
       detected: false,

@@ -20,6 +20,7 @@ const { persistAttemptLogs } = await import("../../open-sse/handlers/chatCore/at
 const { runStreamingResponse } =
   await import("../../open-sse/handlers/chatCore/streamingResponse.ts");
 const { resolveResilienceSettings } = await import("../../src/lib/resilience/settings.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 
 before(() => coreDb.ensureDbInitialized());
 after(async () => {
@@ -39,6 +40,7 @@ async function fixture(provider = "antigravity") {
   const id = crypto.randomUUID();
   const model = "synthetic-model";
   const connectionId = `connection-${id}`;
+  seedConnectionRow(connectionId, provider);
   const body = {
     model,
     messages: [

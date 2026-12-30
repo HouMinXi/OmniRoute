@@ -84,6 +84,7 @@ import { withoutRefusalReset } from "./providers/storedRefusal";
 import { invalidateCoolingOptOutCache, isConnectionCoolingDisabled } from "./providers/rateLimit";
 import { sameM365Account } from "@/lib/providers/m365Identity";
 import { hasQuarantineMembership } from "./securityQuarantineStorage";
+import { readConnectionQuarantine, readOriginQuarantine } from "./securityQuarantine";
 import {
   notifyOnExpiredTransition,
   type ConnectionAuthFailureContext,
@@ -1453,6 +1454,8 @@ registerConnectionStore({
   mergeConnectionProviderSpecificData,
   mergeDispatchedApiKeyHealth,
   codexFences,
+  readConnectionQuarantine,
+  readOriginQuarantine,
 });
 
 export {

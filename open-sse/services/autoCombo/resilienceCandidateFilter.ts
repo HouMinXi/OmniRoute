@@ -13,7 +13,9 @@ import { readStoredVerificationUrl } from "../antigravityVerification.ts";
 import { isOpencodeFreeTierSkipped } from "../opencodeFreeTierSkip.ts";
 import { recordAutoExclusion } from "./autoEvaluationTrace";
 
-export const SYNTHETIC_NOAUTH_CONNECTION_ID = "noauth";
+import { SYNTHETIC_NOAUTH_CONNECTION_ID } from "../syntheticConnectionIds.ts";
+
+export { SYNTHETIC_NOAUTH_CONNECTION_ID };
 
 /**
  * #9057 gate for the synthetic keyless connection: allowed when there is no

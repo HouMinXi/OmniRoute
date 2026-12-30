@@ -3,6 +3,7 @@
 // scripts/quality/measure-boundary.mjs). The store sits on a process-wide
 // symbol so every module instance in the process sees the same registration.
 import type { CodexFenceStore } from "../services/codexAccount/fenceTypes.ts";
+import type { SecurityQuarantineLock } from "../services/securityQuarantine.ts";
 
 const CONNECTION_STORE_KEY = Symbol.for("omniroute.providerConnectionStore");
 
@@ -22,6 +23,11 @@ export type RegisteredConnectionStore = {
     id: string,
     patch: Record<string, unknown> | MetadataPatch
   ) => Promise<void>;
+  readConnectionQuarantine?: (
+    connectionId: string,
+    executionBaseUrl?: unknown
+  ) => SecurityQuarantineLock | null;
+  readOriginQuarantine?: (executionBaseUrl: unknown) => SecurityQuarantineLock | null;
 };
 
 export function registerConnectionStore(store: RegisteredConnectionStore): void {

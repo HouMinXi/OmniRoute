@@ -22,6 +22,7 @@ const core = await import("../../src/lib/db/core.ts");
 const callLogs = await import("../../src/lib/usage/callLogs.ts");
 const auth = await import("../../src/sse/services/auth.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const { getExecutor } = await import("../../open-sse/executors/index.ts");
 const { clearAllModelLockouts } = await import("../../open-sse/services/accountFallback.ts");
 const { clearOpencodeFreeTierSkips } =
@@ -67,6 +68,8 @@ async function refreshAttemptsFor({ provider, model, credentials, status, body }
     new Response(body, { status, headers: { "content-type": "application/json" } });
   try {
     const requestBody = { model, messages: [{ role: "user", content: "hi" }], stream: false };
+    if (credentials.connectionId && credentials.connectionId !== "noauth")
+      seedConnectionRow(credentials.connectionId, provider);
     await handleChatCore({
       body: structuredClone(requestBody),
       modelInfo: { provider, model, extendedContext: false },

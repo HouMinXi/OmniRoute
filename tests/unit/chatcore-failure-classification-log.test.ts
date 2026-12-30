@@ -13,6 +13,7 @@ process.env.DATA_DIR = TEST_DATA_DIR;
 
 const core = await import("../../src/lib/db/core.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 
 const originalFetch = globalThis.fetch;
 const warnings: Array<[string, string]> = [];
@@ -43,6 +44,9 @@ test("a failure while recording a provider failure is logged, not swallowed", as
     if (String(args[0]).includes("model not found"))
       throw new Error("simulated state write failure");
     return realWarn(...(args as Parameters<typeof console.warn>));
+  });
+  seedConnectionRow("classlog-connection", "openai-compatible-classlog", {
+    baseUrl: "https://classlog.example.test/v1",
   });
   const body = {
     model: "classlog-model",
