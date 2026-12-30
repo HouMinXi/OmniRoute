@@ -489,6 +489,14 @@ function isAccountScopedAuthErrorCode(code: string): boolean {
   return CREDENTIAL_AUTH_ERROR_CODES.has(code) || isChatGPTSubscriptionSharingQuotaCode(code);
 }
 
+function isRequestShapeErrorType(type: string): boolean {
+  return (
+    type === "context_length_exceeded" ||
+    type === "local_queue_capacity" ||
+    type === "account_semaphore_capacity"
+  );
+}
+
 export function isRequestScopedUpstreamFailure(error?: {
   code?: string | null;
   type?: string | null;
@@ -504,9 +512,7 @@ export function isRequestScopedUpstreamFailure(error?: {
   const explicitRequestScoped =
     REQUEST_SCOPED_UPSTREAM_ERROR_CODES[code] === true ||
     isContentPolicyRefusal(error) ||
-    type === "context_length_exceeded" ||
-    type === "local_queue_capacity" ||
-    type === "account_semaphore_capacity" ||
+    isRequestShapeErrorType(type) ||
     // Our own quarantine refusal carries the cause in `code` and this marker in `type`.
     type === SECURITY_QUARANTINE_ERROR_TYPE ||
     // #14313: OpenCode free-tier refusal (FreeTierError) — same verdict on every

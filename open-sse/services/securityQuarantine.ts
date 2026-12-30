@@ -126,6 +126,27 @@ function isAnonymousExecution(connectionId: string): boolean {
   return isSyntheticConnectionId(connectionId);
 }
 
+function assertOriginNotQuarantined(
+  store: ReturnType<typeof getRegisteredConnectionStore>,
+  baseUrl: unknown
+): void {
+  // No usable id: an attempt that still names an execution URL is checked against
+  // the origin locks, so a malformed identity cannot bypass a locked origin.
+  if (baseUrl === undefined || baseUrl === null || baseUrl === "") return;
+  const originReader = store?.readOriginQuarantine;
+  if (typeof originReader !== "function") {
+    throw new SecurityQuarantineError("reader_missing");
+  }
+  let originLock: SecurityQuarantineLock | null;
+  try {
+    originLock = originReader(baseUrl);
+  } catch (error) {
+    if (isSecurityQuarantineError(error)) throw error;
+    throw new SecurityQuarantineError("storage_unavailable");
+  }
+  if (originLock) throw new SecurityQuarantineError("locked");
+}
+
 /**
  * Final chat admission. A named connection must be checked against the durable
  * quarantine ledger immediately before the executor sends; an absent reader is
@@ -146,21 +167,7 @@ export function assertConnectionNotQuarantined(
   const store = getRegisteredConnectionStore();
   const baseUrl = executionBaseUrl(credentials);
   if (typeof connectionId !== "string" || connectionId.trim() === "") {
-    // No usable id: an attempt that still names an execution URL is checked against
-    // the origin locks, so a malformed identity cannot bypass a locked origin.
-    if (baseUrl === undefined || baseUrl === null || baseUrl === "") return;
-    const originReader = store?.readOriginQuarantine;
-    if (typeof originReader !== "function") {
-      throw new SecurityQuarantineError("reader_missing");
-    }
-    let originLock: SecurityQuarantineLock | null;
-    try {
-      originLock = originReader(baseUrl);
-    } catch (error) {
-      if (isSecurityQuarantineError(error)) throw error;
-      throw new SecurityQuarantineError("storage_unavailable");
-    }
-    if (originLock) throw new SecurityQuarantineError("locked");
+    assertOriginNotQuarantined(store, baseUrl);
     return;
   }
   const reader = store?.readConnectionQuarantine;

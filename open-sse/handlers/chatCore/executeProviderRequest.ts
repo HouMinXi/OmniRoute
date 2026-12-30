@@ -226,6 +226,10 @@ export type ExecuteProviderRequestDeps = {
 };
 
 // Resolve early (the loop's own signal checks then end the request) when the client leaves.
+function isSuccessfulResponseStatus(response: Pick<Response, "status">): boolean {
+  return response.status >= 200 && response.status < 300;
+}
+
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
@@ -922,7 +926,7 @@ export async function executeProviderRequest(
                       }),
                   });
                   const retryRes = normalizeExecutorResult(retryRaw);
-                  const retryOk = retryRes.response.status >= 200 && retryRes.response.status < 300;
+                  const retryOk = isSuccessfulResponseStatus(retryRes.response);
                   if (retryOk && retryRes.response.body) {
                     if (res.upstreamHttpSelection)
                       res.upstreamHttpSelection.current = continuation
