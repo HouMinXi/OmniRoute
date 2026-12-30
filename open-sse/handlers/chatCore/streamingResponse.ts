@@ -90,6 +90,7 @@ import {
 
 import {
   createSafeAbortError,
+  quarantineRefusalResult,
   createStreamingErrorResult,
   getRetryAfterMs,
   isSemaphoreCapacityError,
@@ -97,7 +98,14 @@ import {
   getUpstreamErrorIdentifier,
 } from "./streamErrorResult.ts";
 
-import { getExecutionConnectionId } from "../chatCore/executionCredentials.ts";
+import {
+  getExecutionConnectionId,
+  resolveAttemptConnectionId,
+} from "../chatCore/executionCredentials.ts";
+import {
+  assertConnectionNotQuarantined,
+  isSecurityQuarantineError,
+} from "../../services/securityQuarantine.ts";
 
 import { prepareUpstreamBody } from "../chatCore/upstreamBody.ts";
 
@@ -500,6 +508,22 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
   } catch (error) {
     releasePendingRow();
     const errorMetadata = getSafeErrorMetadata(error);
+    if (isSecurityQuarantineError(error)) {
+      return {
+        response: quarantineRefusalResult(error),
+        carry: {
+          upstreamHttpSelection,
+          translatedBody,
+          currentModel,
+          effectiveServiceTier,
+          finalBody,
+          pipelineRecovered,
+          providerHeaders,
+          providerResponse,
+          providerUrl,
+        },
+      };
+    }
     const managedLeaseFenceCode = getManagedLeaseFenceErrorCode(errorMetadata.code);
     if (managedLeaseFenceCode)
       return {
@@ -953,12 +977,19 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
         });
         assertManagedLeaseFence(getExecutionConnectionId(getExecutionCredentials()));
         const retryResult = normalizeExecutorResult(
-          await runWithCapture(providerRequestCapture, () =>
-            executor.execute({
+          await runWithCapture(providerRequestCapture, () => {
+            const retryCredentials = getExecutionCredentials();
+            const retryConnectionId = resolveAttemptConnectionId(
+              retryCredentials,
+              getCurrentConnectionId(),
+              connectionId
+            );
+            assertConnectionNotQuarantined(retryConnectionId, retryCredentials);
+            return executor.execute({
               model: retryModelId,
               body: retryBody,
               stream: upstreamStream,
-              credentials: getExecutionCredentials(),
+              credentials: retryCredentials,
               signal: streamController.signal,
               log,
               extendedContext,
@@ -971,8 +1002,8 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
               skipUpstreamRetry: isCombo,
               contextEditing: { enabled: contextEditingEnabled },
               correlationId,
-            })
-          )
+            });
+          })
         );
 
         providerResponse = retryResult.response;
@@ -991,6 +1022,22 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
           });
         }
       } catch (retryErr) {
+        if (isSecurityQuarantineError(retryErr)) {
+          return {
+            response: quarantineRefusalResult(retryErr),
+            carry: {
+              upstreamHttpSelection,
+              translatedBody,
+              currentModel,
+              effectiveServiceTier,
+              finalBody,
+              pipelineRecovered,
+              providerHeaders,
+              providerResponse,
+              providerUrl,
+            },
+          };
+        }
         const retryLeaseFenceCode = getManagedLeaseFenceErrorCode(
           getUpstreamErrorIdentifier(retryErr)
         );

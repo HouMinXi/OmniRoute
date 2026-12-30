@@ -12,6 +12,7 @@ process.env.DATA_DIR = TEST_DATA_DIR;
 
 const core = await import("../../src/lib/db/core.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const { waitForCallLogSaves } = await import("../../src/lib/usage/callLogs.ts");
 
 const originalFetch = globalThis.fetch;
@@ -52,6 +53,7 @@ async function run(clientBody) {
     ...clientBody,
   };
   const completes = [];
+  seedConnectionRow("openai-conn");
   const result = await handleChatCore({
     body: structuredClone(body),
     modelInfo: { provider: "openai", model: "gpt-4o-mini", extendedContext: false },

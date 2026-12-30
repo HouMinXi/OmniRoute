@@ -29,6 +29,7 @@ const { stopSpendBatchWriter } = await import("../../src/lib/spend/batchWriter.t
 const { closeSharedLoggerResource } = await import("../../src/shared/utils/loggerResource.ts");
 const { saveRequestUsage } = await import("../../src/lib/usage/usageHistory.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const { recordNonStreamingUsageStats } =
   await import("../../open-sse/handlers/chatCore/nonStreamingUsageStats.ts");
 const { recordStreamingUsageStats } =
@@ -122,6 +123,7 @@ async function runChat(
   fail: boolean
 ) {
   reply = () => completion(stream, fail);
+  seedConnectionRow(`connection-${key.name}`);
   const body = { model, stream, messages: [{ role: "user", content: "hello" }] };
   const result = await handleChatCore({
     body,

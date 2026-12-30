@@ -19,6 +19,7 @@ const { getCallLogs, getCallLogById, waitForCallLogSaves } =
   await import("../../src/lib/usage/callLogs.ts");
 const { clearPendingRequests } = await import("../../src/lib/usage/usageHistory.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const { GithubExecutor } = await import("../../open-sse/executors/github.ts");
 const { getModelsByProviderId } = await import("../../open-sse/config/providerModels.ts");
 const { GITHUB_COPILOT_STATIC_FALLBACK_MODELS } =
@@ -362,6 +363,7 @@ test("resolveCopilotAuto mints a fresh Copilot token for /auto when the stored o
 });
 
 async function runChatCore(body: Record<string, unknown>, respond: (call: Captured) => Response) {
+  seedConnectionRow("conn-auto-1", "github");
   const calls = mockFetch(respond);
   const result = await handleChatCore({
     body: structuredClone(body),

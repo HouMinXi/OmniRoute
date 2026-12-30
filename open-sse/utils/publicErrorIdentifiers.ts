@@ -289,6 +289,7 @@ const SAFE_PUBLIC_ERROR_IDENTIFIERS = new Set([
   "revoked_credential_failover_blocked",
   "risk_session_stale",
   "search_provider_not_chat",
+  "security_quarantine",
   "semaphore_queue_full",
   "semaphore_timeout",
   "server_error",

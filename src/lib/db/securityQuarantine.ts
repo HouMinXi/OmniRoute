@@ -381,6 +381,23 @@ export function readConnectionQuarantine(
   });
 }
 
+/**
+ * Origin-only lookup for an attempt that carries no connection id but still names an
+ * execution URL. Same storage rules as readConnectionQuarantine: build phase is a no-op,
+ * a malformed URL is refused, and storage failures surface as typed refusals.
+ */
+export function readOriginQuarantine(executionBaseUrl: unknown): SecurityQuarantineLock | null {
+  if (isNextBuildPhase()) return null;
+  return withQuarantineStorage(() => {
+    const db = quarantineDb();
+    return db.transaction(function readOriginSnapshot() {
+      const origin = normalizeQuarantineOrigin(executionBaseUrl);
+      if (!origin) throw new SecurityQuarantineError("invalid_base_url");
+      return findOriginLock(db, origin);
+    })();
+  });
+}
+
 export function quarantineConnection(input: {
   connectionId: string;
   reason: string;

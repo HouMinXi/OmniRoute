@@ -23,6 +23,7 @@ process.env.DATA_DIR = TEST_DATA_DIR;
 
 const core = await import("../../src/lib/db/core.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const rateLimits = await import("../../open-sse/services/rateLimitManager.ts");
 
 const originalFetch = globalThis.fetch;
@@ -134,6 +135,7 @@ async function invoke({
     messages: [{ role: "user", content: "hi" }],
     stream,
   };
+  seedConnectionRow(connectionId);
   const result = await handleChatCore({
     body: structuredClone(body),
     modelInfo: { provider: "claude", model: "claude-sonnet-4-5", extendedContext: false },

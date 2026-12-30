@@ -10,6 +10,7 @@ const core = await import("../../src/lib/db/core.ts");
 const { resolveResilienceSettings } = await import("../../src/lib/resilience/settings.ts");
 const { executeProviderRequest } =
   await import("../../open-sse/handlers/chatCore/executeProviderRequest.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 type Deps =
   import("../../open-sse/handlers/chatCore/executeProviderRequest.ts").ExecuteProviderRequestDeps;
 
@@ -148,6 +149,7 @@ test("with the flag on a genuine length is continued once through the same execu
 
 test("Kimi length continuations re-enter physical admission with the same connection", async () => {
   process.env[FLAG] = "true";
+  seedConnectionRow("fixture-kimi-continuation", "kimi-coding-apikey");
   const credentials = { connectionId: "fixture-kimi-continuation", maxConcurrent: 1 };
   const dispatches: Array<{ connectionId: unknown; guarded: boolean }> = [];
   const deps = dependencies(

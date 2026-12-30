@@ -13,6 +13,7 @@
 import { STREAM_RECOVERY } from "../config/constants.ts";
 import { isRegisteredFeatureFlagEnabled } from "../utils/registeredFeatureFlag.ts";
 import { pickResponsesTextPart, type ResponsesTextPart } from "../utils/responsesTextPart.ts";
+import { isSecurityQuarantineError } from "./securityQuarantine.ts";
 import {
   createThroughputWatchdog,
   ThroughputWatchdogError,
@@ -751,7 +752,10 @@ export function createRecoverableStream(
     let stream: ReadableStream<Uint8Array> | null;
     try {
       stream = await open();
-    } catch {
+    } catch (error) {
+      // A security refusal is not a transient reopen failure: surface it instead of
+      // silently falling back to the partial response.
+      if (isSecurityQuarantineError(error)) throw error;
       return null; // Recovery failed; keep the original partial response.
     }
     if (!stream) return null;

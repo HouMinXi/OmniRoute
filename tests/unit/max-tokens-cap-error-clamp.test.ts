@@ -18,6 +18,7 @@ process.env.DATA_DIR = TEST_DATA_DIR;
 
 const core = await import("../../src/lib/db/core.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const caps = await import("../../open-sse/services/learnedMaxTokensCaps.ts");
 const recovery = await import("../../open-sse/executors/base/maxTokensRecovery.ts");
 const { translateRequest } = await import("../../open-sse/translator/index.ts");
@@ -134,6 +135,7 @@ async function send(body, replies) {
     return replies[Math.min(calls.length - 1, replies.length - 1)]();
   };
   try {
+    seedConnectionRow("conn-cap", "claude");
     const result = await handleChatCore({
       body: structuredClone(body),
       modelInfo: { provider: "claude", model: MODEL, extendedContext: false },

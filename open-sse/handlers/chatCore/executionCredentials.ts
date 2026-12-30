@@ -251,3 +251,24 @@ export function getExecutionConnectionId(credentials: unknown): string | null {
   const connectionId = (credentials as Record<string, unknown>).connectionId;
   return typeof connectionId === "string" && connectionId.trim() ? connectionId.trim() : null;
 }
+
+/**
+ * The connection id an attempt is about to dial: the execution credentials' own id when
+ * they carry one, otherwise the caller's current or request-scoped id. Every dispatch
+ * admission check resolves the attempt id through this one rule.
+ */
+export function resolveAttemptConnectionId(
+  credentials: unknown,
+  currentConnectionId: string | null | undefined,
+  fallbackConnectionId: string | null | undefined
+): string | null {
+  return (
+    getExecutionConnectionId(credentials) ||
+    (typeof currentConnectionId === "string" && currentConnectionId.trim()
+      ? currentConnectionId.trim()
+      : null) ||
+    (typeof fallbackConnectionId === "string" && fallbackConnectionId.trim()
+      ? fallbackConnectionId.trim()
+      : null)
+  );
+}

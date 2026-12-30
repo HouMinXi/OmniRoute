@@ -17,6 +17,7 @@ const { persistAttemptLogs } = await import("../../open-sse/handlers/chatCore/at
 const { runNonStreamingProviderLeg } =
   await import("../../open-sse/handlers/chatCore/nonStreamingProviderLeg.ts");
 const { baseInput } = await import("./_helpers/nonStreamingProviderLegFixtures.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const { BaseExecutor } = await import("../../open-sse/executors/base.ts");
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -576,6 +577,7 @@ test("body-cap and body-read failures retain their exact observed HTTP200 associ
       stream: false,
       messages: [{ role: "user", content: f.id }],
     };
+    seedConnectionRow("account-wire");
     const result = await handleChatCore({
       body,
       modelInfo: { provider: "openai", model: "gpt-4o-mini", extendedContext: false },
@@ -625,6 +627,7 @@ test("a streaming request resolves over-cap upstream bodies to a failure result"
         stream: true,
         messages: [{ role: "user", content: f.id }],
       };
+      seedConnectionRow("account-wire");
       const result = await handleChatCore({
         body,
         modelInfo: { provider: "openai", model: "gpt-4o-mini", extendedContext: false },

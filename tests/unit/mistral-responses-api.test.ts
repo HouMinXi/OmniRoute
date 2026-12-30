@@ -23,6 +23,7 @@ process.env.CHAT_LOG_TEXT_LIMIT = String(8 * 1024 * 1024);
 process.env.CHAT_LOG_MAX_OBJECT_KEYS = "0";
 
 const core = await import("../../src/lib/db/core.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const settingsDb = await import("../../src/lib/db/settings.ts");
 const callLogs = await import("../../src/lib/usage/callLogs.ts");
 const artifacts = await import("../../src/lib/usage/callLogArtifacts.ts");
@@ -415,6 +416,7 @@ test("the call log keeps the full Mistral Responses wire payload", async () => {
     ],
     stream: false,
   };
+  seedConnectionRow("mistral-log", "mistral");
   const result = await handleChatCore({
     body: structuredClone(body),
     modelInfo: { provider: "mistral", model: MODEL, extendedContext: false },

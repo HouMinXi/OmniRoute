@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { getRegisteredConnectionStore } from "../utils/registeredConnectionStore.ts";
+import { isSyntheticConnectionId } from "./syntheticConnectionIds.ts";
 import { CREDENTIAL_PATTERNS } from "@omniroute/open-sse/utils/credentialPatterns.ts";
 import { containsStandaloneCredentialToken } from "@omniroute/open-sse/utils/errorSanitization.ts";
 
@@ -84,6 +86,8 @@ export const securityQuarantineCauseSchema = z.enum([
 ]);
 export type SecurityQuarantineCause = z.infer<typeof securityQuarantineCauseSchema>;
 
+export const SECURITY_QUARANTINE_ERROR_TYPE = "security_quarantine";
+
 export class SecurityQuarantineError extends Error {
   readonly status = 503;
   readonly name = "SecurityQuarantineError";
@@ -107,6 +111,80 @@ export function isSecurityQuarantineError(error: unknown): error is SecurityQuar
       "code" in error &&
       securityQuarantineCauseSchema.safeParse(error.code).success)
   );
+}
+
+function executionBaseUrl(credentials: Record<string, unknown> | null | undefined): unknown {
+  const psd = credentials?.providerSpecificData;
+  if (!psd || typeof psd !== "object" || Array.isArray(psd)) return undefined;
+  return (psd as Record<string, unknown>).baseUrl;
+}
+
+// Synthetic credentials that never have a persisted connection row are anonymous
+// execution, so the gate leaves them alone; a sticky membership lock still wins
+// because the reader returns it before looking up the row.
+function isAnonymousExecution(connectionId: string): boolean {
+  return isSyntheticConnectionId(connectionId);
+}
+
+function assertOriginNotQuarantined(
+  store: ReturnType<typeof getRegisteredConnectionStore>,
+  baseUrl: unknown
+): void {
+  // No usable id: an attempt that still names an execution URL is checked against
+  // the origin locks, so a malformed identity cannot bypass a locked origin.
+  if (baseUrl === undefined || baseUrl === null || baseUrl === "") return;
+  const originReader = store?.readOriginQuarantine;
+  if (typeof originReader !== "function") {
+    throw new SecurityQuarantineError("reader_missing");
+  }
+  let originLock: SecurityQuarantineLock | null;
+  try {
+    originLock = originReader(baseUrl);
+  } catch (error) {
+    if (isSecurityQuarantineError(error)) throw error;
+    throw new SecurityQuarantineError("storage_unavailable");
+  }
+  if (originLock) throw new SecurityQuarantineError("locked");
+}
+
+/**
+ * Final chat admission. A named connection must be checked against the durable
+ * quarantine ledger immediately before the executor sends; an absent reader is
+ * a refusal, not permission to send.
+ *
+ * Identity contract: every named id that reaches chat dispatch is selected from
+ * a provider_connections row (getProviderCredentials / getProviderConnectionById),
+ * so the reader can resolve it. The only row-less ids are the synthetic forms in
+ * isAnonymousExecution ("noauth" and "env:*"); they bypass only the row lookup,
+ * never a sticky lock. A named id whose row is gone (for example deleted between
+ * selection and dispatch) is refused as target_missing: the gate cannot prove it
+ * is unlocked, and fail-closed is the deliberate choice.
+ */
+export function assertConnectionNotQuarantined(
+  connectionId: string | null | undefined,
+  credentials: Record<string, unknown> | null | undefined
+): void {
+  const store = getRegisteredConnectionStore();
+  const baseUrl = executionBaseUrl(credentials);
+  if (typeof connectionId !== "string" || connectionId.trim() === "") {
+    assertOriginNotQuarantined(store, baseUrl);
+    return;
+  }
+  const reader = store?.readConnectionQuarantine;
+  if (typeof reader !== "function") {
+    throw new SecurityQuarantineError("reader_missing");
+  }
+  let lock: SecurityQuarantineLock | null;
+  try {
+    lock = reader(connectionId, baseUrl);
+  } catch (error) {
+    if (isSecurityQuarantineError(error)) {
+      if (error.code === "target_missing" && isAnonymousExecution(connectionId)) return;
+      throw error;
+    }
+    throw new SecurityQuarantineError("storage_unavailable");
+  }
+  if (lock) throw new SecurityQuarantineError("locked");
 }
 
 export class QuarantineInputError extends Error {

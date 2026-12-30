@@ -18,6 +18,7 @@ const { waitForCallLogSaves, getCallLogs } = await import("../../src/lib/usage/c
 const { getUsageHistory } = await import("../../src/lib/usage/usageHistory.ts");
 const { calculateCostDetailed } = await import("../../src/lib/usage/costCalculator.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 
 const MODEL = "claude-haiku-4.5";
 const PROVIDER = "cheaperinference";
@@ -148,6 +149,7 @@ async function scenario(
   deltaUsage: UpstreamUsage | null
 ) {
   const connectionId = `conn-kea-9953-${id}`;
+  seedConnectionRow(connectionId, PROVIDER);
   t.mock.method(globalThis, "fetch", async (url: URL | string) => {
     urls.push(String(url));
     return new Response(upstreamEvents(startUsage, deltaUsage), {

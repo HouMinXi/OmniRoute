@@ -1,5 +1,7 @@
 import { runWithApiKeyFailureFence } from "./apiKeyFailureFence.ts";
 import type { HttpAttemptSelection } from "../../utils/providerHttpAttempts.ts";
+import { isSecurityQuarantineError } from "../../services/securityQuarantine.ts";
+import { quarantineRefusalResult } from "./streamErrorResult.ts";
 /**
  * Non-streaming response path, lifted out of handleChatCore.
  * The body matches the barrel. Closed-over request state arrives through
@@ -1411,6 +1413,22 @@ export async function runNonStreamingResponse(deps: NonStreamingDeps) {
   } catch (error) {
     releasePendingRow();
     const errorMetadata = getSafeErrorMetadata(error);
+    if (isSecurityQuarantineError(error)) {
+      return {
+        response: quarantineRefusalResult(error),
+        carry: {
+          translatedBody,
+          currentModel,
+          finalBody,
+          providerResponse,
+          providerHeaders,
+          effectiveServiceTier,
+          claudePromptCacheLogMeta,
+          reasoningReplayHistory,
+          pipelineRecovered,
+        },
+      };
+    }
     const managedLeaseFenceCode = getManagedLeaseFenceErrorCode(errorMetadata.code);
     if (managedLeaseFenceCode)
       return {

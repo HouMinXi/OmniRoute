@@ -6,6 +6,7 @@ import {
   executeProviderRequest,
   type ExecuteProviderRequestDeps,
 } from "../../open-sse/handlers/chatCore/executeProviderRequest.ts";
+import { seedConnectionRow } from "../helpers/seedConnectionRow.ts";
 import {
   __quotaCacheInvalidatorCountForTests,
   __resetQuotaCacheInvalidatorsForTests,
@@ -95,6 +96,7 @@ function tavilyUsageResponse(): Response {
  */
 async function runProviderSite(connectionId: string, status: number): Promise<void> {
   const controller = new AbortController();
+  seedConnectionRow(connectionId, "v0-vercel");
   const credentials = { connectionId, apiKey: "v0-key" };
   const model = "gpt-5-mini";
   const body = { model, messages: [{ role: "user", content: "hi" }] };

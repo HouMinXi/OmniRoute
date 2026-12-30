@@ -11,6 +11,7 @@
  */
 
 import { createErrorResult, sanitizeErrorMessage } from "../../utils/error.ts";
+import { SECURITY_QUARANTINE_ERROR_TYPE } from "../../services/securityQuarantine.ts";
 
 export interface SafeErrorMetadata {
   code?: string;
@@ -73,6 +74,17 @@ export function getRetryAfterMs(error: unknown): number | undefined {
     return undefined;
   const value = readErrorProperty(error, "retryAfterMs");
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/** The fixed 503 every chat dispatch site returns for a security isolation refusal. */
+export function quarantineRefusalResult(error: { status: number; message: string; code: string }) {
+  return createErrorResult(
+    error.status,
+    error.message,
+    null,
+    error.code,
+    SECURITY_QUARANTINE_ERROR_TYPE
+  );
 }
 
 export function createStreamingErrorResult(

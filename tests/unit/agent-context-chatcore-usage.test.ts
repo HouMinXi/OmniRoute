@@ -16,6 +16,7 @@ process.env.DATA_DIR = TEST_DATA_DIR;
 
 const core = await import("../../src/lib/db/core.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 
 const originalFetch = globalThis.fetch;
 const noopLog = () => ({ debug() {}, info() {}, warn() {}, error() {} });
@@ -91,6 +92,7 @@ async function sessionRowFor(sessionId, timeoutMs = 15000) {
 }
 
 async function run({ stream, upstream, sessionId }) {
+  seedConnectionRow("openai-conn");
   globalThis.fetch = async () => upstream();
   const body = { model: "gpt-4o-mini", stream, messages: [{ role: "user", content: "hi" }] };
   const result = await handleChatCore({

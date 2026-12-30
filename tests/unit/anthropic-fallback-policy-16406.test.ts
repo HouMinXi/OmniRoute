@@ -11,6 +11,7 @@ process.env.DATA_DIR = directory;
 process.env.API_KEY_SECRET = "fallback-16406-test-secret-only";
 const core = await import("../../src/lib/db/core.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const originalFetch = globalThis.fetch;
 const requested = "claude-opus-5-5";
 
@@ -92,6 +93,7 @@ async function request(
   if (key) headers.set("authorization", `Bearer ${key.key}`);
   if (identity) headers.set("authorization", `Bearer ${identity.bearer}`);
   if (identity?.scopeId) headers.set("x-omniroute-self-loop-key-id", identity.scopeId);
+  seedConnectionRow("policy-fixture");
   const result = await handleChatCore({
     apiKeyInfo: key ? { id: key.id } : undefined,
     body,

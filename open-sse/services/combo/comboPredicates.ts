@@ -43,6 +43,7 @@ import { isChatGptWebBridgeFailure } from "../../utils/chatgptWebBridgeFailure.t
 import { getTrustedLocalRateLimitResponse } from "../rateLimitManager/errors.ts";
 import { TRANSLATION_FAILURE_CODE } from "../../handlers/chatCore/translationFailure.ts";
 import { isLocalModelPolicyResponse } from "../resolvedModelAccess.ts";
+import { SECURITY_QUARANTINE_ERROR_TYPE } from "../securityQuarantine.ts";
 import { isInstanceDraining as isDraining } from "../../utils/drainStatus.ts";
 import type { ResolvedComboTarget } from "./types.ts";
 import {
@@ -488,6 +489,14 @@ function isAccountScopedAuthErrorCode(code: string): boolean {
   return CREDENTIAL_AUTH_ERROR_CODES.has(code) || isChatGPTSubscriptionSharingQuotaCode(code);
 }
 
+function isRequestShapeErrorType(type: string): boolean {
+  return (
+    type === "context_length_exceeded" ||
+    type === "local_queue_capacity" ||
+    type === "account_semaphore_capacity"
+  );
+}
+
 export function isRequestScopedUpstreamFailure(error?: {
   code?: string | null;
   type?: string | null;
@@ -503,9 +512,9 @@ export function isRequestScopedUpstreamFailure(error?: {
   const explicitRequestScoped =
     REQUEST_SCOPED_UPSTREAM_ERROR_CODES[code] === true ||
     isContentPolicyRefusal(error) ||
-    type === "context_length_exceeded" ||
-    type === "local_queue_capacity" ||
-    type === "account_semaphore_capacity" ||
+    isRequestShapeErrorType(type) ||
+    // Our own quarantine refusal carries the cause in `code` and this marker in `type`.
+    type === SECURITY_QUARANTINE_ERROR_TYPE ||
     // #14313: OpenCode free-tier refusal (FreeTierError) — same verdict on every
     // account for the same request; never a connection/model health signal.
     type === "freetiererror" ||

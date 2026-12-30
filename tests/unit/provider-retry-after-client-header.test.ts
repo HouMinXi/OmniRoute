@@ -15,6 +15,7 @@ fs.mkdirSync(process.env.DATA_DIR, { recursive: true });
 const core = await import("../../src/lib/db/core.ts");
 const { waitForCallLogSaves } = await import("../../src/lib/usage/callLogs.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 
 const originalFetch = globalThis.fetch;
 const log = { debug() {}, info() {}, warn() {}, error() {} };
@@ -46,6 +47,7 @@ async function clientRetryAfter(opts: { stream: boolean; capSeconds?: number }) 
           },
         };
   try {
+    seedConnectionRow("conn-retry-after-client");
     const result = (await handleChatCore({
       body: structuredClone(body),
       modelInfo: { provider: "openai", model: "gpt-4o-mini", extendedContext: false },

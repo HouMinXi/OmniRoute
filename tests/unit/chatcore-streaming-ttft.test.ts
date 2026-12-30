@@ -19,6 +19,7 @@ const core = await import("../../src/lib/db/core.ts");
 const { getUsageHistory } = await import("../../src/lib/usage/usageHistory.ts");
 const { getCallLogs, waitForCallLogSaves } = await import("../../src/lib/usage/callLogs.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 
 const originalFetch = globalThis.fetch;
 const CONTENT_DELAY_MS = 300;
@@ -147,6 +148,9 @@ async function runStreamed({ provider, model, credentials, upstream, noLog = fal
   const { promise: firstContentReceived, resolve: onFirstContent } = Promise.withResolvers();
   const tailGate = Promise.race([firstContentReceived, ceiling(FIRST_CONTENT_WAIT_CEILING_MS)]);
   globalThis.fetch = async () => upstream(tailGate);
+  seedConnectionRow(`${provider}-conn`, provider, {
+    accessToken: provider === "codex" ? "codex-token" : undefined,
+  });
   const body = { model, stream: true, messages: [{ role: "user", content: "hi" }] };
   const result = await handleChatCore({
     body: structuredClone(body),

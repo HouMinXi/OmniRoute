@@ -9,6 +9,7 @@ process.env.DATA_DIR = dataDir;
 
 const core = await import("../../src/lib/db/core.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { seedConnectionRow } = await import("../helpers/seedConnectionRow.ts");
 const { isEmptyContentResponse } =
   await import("../../open-sse/services/combo/emptyContentRetry.ts");
 
@@ -34,6 +35,7 @@ test("a non-streaming empty 200 becomes a 502 with code empty_content that the c
     stream: false,
     messages: [{ role: "user", content: "hi" }],
   };
+  seedConnectionRow("empty-content-code", "deepseek");
   const result = (await handleChatCore({
     body: structuredClone(body),
     modelInfo: { provider: "deepseek", model: "deepseek-chat", extendedContext: false },

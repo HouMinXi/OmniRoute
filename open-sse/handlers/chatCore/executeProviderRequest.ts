@@ -17,7 +17,7 @@ import { noteUpstreamDispatch } from "../../utils/proxyFetch.ts";
 import type { BaseExecutor } from "../../executors/base.ts";
 import type { AgentGoalPolicy } from "../../utils/agentGoalPolicy.ts";
 import { prepareUpstreamBody } from "./upstreamBody.ts";
-import { getExecutionConnectionId } from "./executionCredentials.ts";
+import { getExecutionConnectionId, resolveAttemptConnectionId } from "./executionCredentials.ts";
 import {
   resolveAccountSemaphoreKey,
   resolveAccountSemaphoreMaxConcurrency,
@@ -111,6 +111,10 @@ import {
   type ApiKeyDispatch,
 } from "./keyHealth.ts";
 import { readComboDispatchFlags } from "../../services/combo/reasoningCheckpoint.ts";
+import {
+  assertConnectionNotQuarantined,
+  isSecurityQuarantineError,
+} from "../../services/securityQuarantine.ts";
 
 import { inheritApiKeyFailureFence } from "./apiKeyFailureFence.ts";
 
@@ -222,6 +226,10 @@ export type ExecuteProviderRequestDeps = {
 };
 
 // Resolve early (the loop's own signal checks then end the request) when the client leaves.
+function isSuccessfulResponseStatus(response: Pick<Response, "status">): boolean {
+  return response.status >= 200 && response.status < 300;
+}
+
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
@@ -504,7 +512,7 @@ export async function executeProviderRequest(
             bodyToSend.store = false;
           }
           const executionConnectionId = getExecutionConnectionId(execCreds);
-          const attemptConnectionId = executionConnectionId || connectionId;
+          const attemptConnectionId = resolveAttemptConnectionId(execCreds, null, connectionId);
           const ownerFence =
             provider === "codex"
               ? captureCodexConnectionFence(execCreds ?? {}, String(attemptConnectionId || ""))
@@ -651,6 +659,7 @@ export async function executeProviderRequest(
                   log,
                   execute: (signal) =>
                     runWithCapture(providerRequestCapture, () => {
+                      assertConnectionNotQuarantined(attemptConnectionId, execCreds);
                       keyHealthDispatch = captureApiKeyDispatch(execCreds);
                       const onDispatch = () => {
                         noteUpstreamDispatch();
@@ -890,6 +899,7 @@ export async function executeProviderRequest(
                     log,
                     execute: (signal) =>
                       runWithCapture(providerRequestCapture, () => {
+                        assertConnectionNotQuarantined(attemptConnectionId, execCreds);
                         const accountQueue = accountDispatchQueue(Date.now());
                         if (!accountQueue) noteUpstreamDispatch();
                         return executor.execute({
@@ -916,7 +926,7 @@ export async function executeProviderRequest(
                       }),
                   });
                   const retryRes = normalizeExecutorResult(retryRaw);
-                  const retryOk = retryRes.response.status >= 200 && retryRes.response.status < 300;
+                  const retryOk = isSuccessfulResponseStatus(retryRes.response);
                   if (retryOk && retryRes.response.body) {
                     if (res.upstreamHttpSelection)
                       res.upstreamHttpSelection.current = continuation
@@ -939,7 +949,8 @@ export async function executeProviderRequest(
                       ),
                   }).finally(() => retryRes.response.body?.cancel().catch(() => {}));
                   return null;
-                } catch {
+                } catch (error) {
+                  if (isSecurityQuarantineError(error)) throw error;
                   return null;
                 }
               };
